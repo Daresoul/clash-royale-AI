@@ -1,0 +1,865 @@
+# Clash Royale RL Agent — Project Context
+
+> This file is the cold-start context for anyone (human or agent) picking this
+> project up. It records **what has been decided and why**, **what has been
+> measured**, and **what is still open**. Its main job is to stop settled
+> questions from being re-litigated and stop measured numbers from being
+> re-guessed.
+
+---
+
+## 1. Goal
+
+Train a reinforcement-learning agent to play Clash Royale, and deploy it against
+the live game client, which we do not control and cannot instrument.
+
+Three layers, developed largely independently:
+
+| Layer | Purpose | Status |
+|---|---|---|
+| **Simulator** | Fast headless CR mechanics for self-play training | Built, tested |
+| **Policy** | Network + training loop | Network built, training loop not started |
+| **Perception** | Screen → structured state on the real client | Not started; design settled |
+
+The layers connect through **one contract**: the observation tensor. The policy
+never knows whether its input came from the simulator or from a screenshot.
+Getting that contract right is the whole sim-to-real strategy.
+
+**Build order** (settled — see §3.12): sim → training → perception, as a
+*dependency* order. As a *schedule*, perception is built during the first
+training run, not strictly after it.
+
+---
+
+## 2. Why the architecture looks like this
+
+This section is longer than it strictly needs to be, because every unusual
+choice downstream follows from one constraint. If you understand this section
+you will not be tempted to "simplify" things that look over-engineered.
+
+### 2.1 The binding constraint is sample count, not compute
+
+Modern RL on a game this complex needs on the order of 10^5–10^6 episodes. The
+real Clash Royale client yields roughly **20 matches per hour per instance**,
+gated by matchmaking queues, with no reset function and no fast-forward. Even
+with flawless perception and a perfect action interface, training against the
+live client is decades of wall-clock time. It is not a tuning problem; it is off
+by four to five orders of magnitude.
+
+Everything else in this project is a consequence of that number.
+
+### 2.2 Consequence: a simulator, not the real game
+
+Since the real client cannot supply the samples, we write the mechanics
+ourselves and self-play at high speed. CR mechanics are well documented by the
+community (unit stats, targeting rules, hitspeeds, elixir rates, tower
+behaviour), so a serviceable simulator is weeks of work rather than years.
+
+The real client's role shrinks to **deployment and evaluation only**. It is not
+in the training loop.
+
+### 2.3 Consequence: structured state, not pixels
+
+A natural instinct is to feed the agent screenshots, as DQN did on Atari. That
+worked on Atari because the emulator *is* a renderer — pixels were the cheapest
+observation available, produced for free at thousands of frames per second.
+
+Here the situation is inverted. Our simulator's entire speed advantage comes
+from **not rendering**. Requiring pixels would mean building a
+Clash-Royale-quality renderer inside the training loop, which would:
+
+- destroy the throughput that justifies having a simulator at all, and
+- change the transfer problem from *"did I model the mechanics correctly?"* to
+  *"does my renderer look like Clash Royale?"* — which then includes sprite
+  animations, spell particles, arena skins, tower skins, evolution glows,
+  emotes, and UI overlays. That is a strictly worse problem to own and it is not
+  the problem we care about.
+
+So perception emits structured state, and the sim-to-real gap is localised in
+one component that can be **measured in isolation against ground truth** —
+something that is impossible with an end-to-end pixel model.
+
+Note also that this matches what every headline result in complex games actually
+did. OpenAI Five used the Dota bot API. AlphaStar used SC2LE's structured unit
+lists plus spatial feature layers (PySC2 exposes an RGB interface; they did not
+use it). Gran Turismo Sophy read car and track state. Pixel-based agents cluster
+into benchmarks where pixels are the *thesis* (Atari, Procgen) and cases where
+pixels were genuinely forced because the training data was video (OpenAI's VPT
+on Minecraft) or because no API existed across many titles (DeepMind's SIMA).
+
+Our spatial observation format is structurally the same idea as AlphaStar's
+feature layers: a grid where each channel holds a structured quantity per cell.
+
+### 2.4 Consequence: batch across environments, not just across cores
+
+Profiling the single-environment engine showed it spends **almost all of its
+time on numpy call overhead, not arithmetic**. Each tick touches ~30 entities,
+and at that size a numpy call costs more than the work it does.
+
+That finding determines the optimisation strategy. Multiprocessing across 8
+cores buys ~8x. Batching B environments into shared arrays makes each numpy call
+do B times the work for the same fixed overhead, which is worth far more. The
+two compose, so do batching first.
+
+This is why `batch.py` exists alongside `engine.py`, and why its arrays are
+**column-major** `(NCOL, B, E)` rather than the more obvious `(B, E, NCOL)`:
+that layout makes `e[HP]` a contiguous `(B, E)` array, which is what allows
+in-place scatter-add (`np.add.at` on a reshaped view) to work without copying.
+
+### 2.5 Consequence: keep the reference implementation
+
+`engine.py` (single match, readable) is intentionally retained even though
+`batch.py` is what training will use. It is the oracle. The batched engine is
+validated against it, and that validation has already caught two real bugs
+(see §5). Do not delete `engine.py` to "reduce duplication."
+
+---
+
+## 3. Settled decisions — do not re-litigate
+
+Each of these was decided for a specific reason. If you want to reverse one,
+the reason is what you need to argue with.
+
+### 3.1 Self-play, not learning from battle logs
+
+The official Supercell API (`developer.clashroyale.com`) returns decks, crowns,
+trophies and timestamps. It **never returns the action sequence** — no "at
+t=12.3s, Hog Rider at tile (14,17)." Without state-action pairs there is no
+imitation learning and no offline RL. Logs are useful for deck priors and meta
+distribution, nothing more.
+
+*Caveat worth knowing:* trajectories can be reconstructed by running a
+perception stack over match **video**, and a public dataset doing this exists
+(see §10). That makes offline RL possible via the VPT route. It caps you near
+demonstrator level and is deck-specific, so self-play stays primary — but it is
+a legitimate way to initialise or sanity-check a policy. The same dataset also
+serves as a **sim-fidelity oracle** (§6.4).
+
+### 3.2 Action space is `(hand slot, grid cell)`, not `(card, grid cell)`
+
+This is the single most important design decision in the policy interface.
+
+You only ever hold four cards. Indexing the action by **hand slot** rather than
+card identity means the action space does not grow when the card pool expands
+from 8 cards to all ~120. Only the observation grows (the hand one-hots).
+
+Current action space: `1 + 4 * 9 * 16 = 577`. It stays 577 at coarse
+resolution; a full-resolution grid (§3.10) makes it `1 + 4 * 18 * 32 = 2305`.
+Neither grows with the card pool.
+
+### 3.3 Spatial action head, not a flat softmax
+
+577 outputs is small — ImageNet does 1000, language models do 100,000+ in real
+time. "The output layer is too big" is not a real constraint here.
+
+But a *dense* layer over the flattened feature map is still the wrong design,
+for a different reason: it treats neighbouring cells as unrelated classes and
+throws away spatial structure. A 1x1 conv emitting one channel per hand slot
+keeps the grid intact and is translation-aware.
+
+Measured difference (see §4.3): **325 parameters vs 5,318,209** for the same
+job. Same trunk either way.
+
+If further refinement is ever wanted, the action can be factorised
+autoregressively — `P(slot)` then `P(cell | slot)`, as AlphaStar does for spatial
+arguments. At 577 actions this is an optimisation, not a requirement, and it
+should not be attempted before a flat-sampled spatial head is working.
+
+### 3.4 The policy outputs a distribution and we sample from it
+
+Not an argmax. Sampling gives exploration during training and varied,
+non-exploitable play at deployment. `greedy=True` exists in `policy.act()` as a
+debugging tool only.
+
+### 3.5 Illegal actions are masked, not learned
+
+`env.action_mask(side)` returns a boolean mask; the policy applies `-1e9` to
+illegal logits before the softmax. The network never spends capacity learning
+that you cannot deploy across the river. Verified: 2000 samples from a masked
+distribution produced **zero** illegal actions.
+
+### 3.6 Perception: fixed-geometry CV for scalars, learned model for units
+
+- **OpenCV / fixed crops** for elixir, hand cards, tower HP bars, match timer.
+  Deterministic, debuggable, no labels, no GPU. Do not train a model to read a
+  progress bar.
+- **Learned detector** for units on the field. Template matching dies on
+  animation frames (unit × walk/attack/death × facing), occlusion inside clumps,
+  and spell/particle overlay — and those co-occur exactly when placement
+  precision matters most.
+
+Read tower HP as **bar fill fraction**, not OCR. It is more robust and the
+observation wants a fraction anyway.
+
+### 3.7 Do not train the unit detector from scratch — and the problem is small
+
+An MIT-licensed dataset of sprite cut-outs plus a synthetic-composite generator
+plus pretrained YOLOv8 weights already exist (§10). Use them.
+
+Synthetic compositing works unusually well for this problem: the game itself is
+compositing sprites onto a fixed background, so a synthetic frame is produced by
+*the same process* as a real one. The lighting/shadow/perspective mismatch that
+normally limits cut-and-paste on natural images does not exist here.
+
+**Our detection problem is much smaller than KataCR's.** They needed ~150
+classes (every unit in the game) and had to split across multiple detectors by
+sprite-size band. The curriculum locks a fixed 8-card mirror deck first (§8),
+so at deployment we need roughly **16–20 classes**: both sides' units for one
+deck, towers, and a handful of spell effects. A single small detector over ~20
+known classes on a fixed background is a far easier problem — higher accuracy,
+faster inference, less training data. Their multi-detector complexity is
+inherited only when the card pool expands, which is deliberately last.
+
+The path, in order of increasing effort:
+1. Try KataCR's released weights as-is (zero training).
+2. If accuracy on our deck's classes disappoints, retrain a small YOLO on their
+   synthetic generator **restricted to our classes**.
+3. Validate on the Roboflow real-frame set (§10) as held-out real data.
+
+Whatever detector results, its **measured error profile** is what gets injected
+into training run 2 (§3.12) — the detector and the sim meet there, not at
+deployment.
+
+### 3.8 Screen capture — not memory reading, not packet interception
+
+There are three ways to get state out of a game you do not control. Two were
+evaluated and rejected; this is recorded because they are the obvious things to
+suggest and the reasons are not obvious.
+
+**Memory reading** would give clean, exact state for free — no CV, no detector,
+no error profile. Rejected because it requires root or process injection against
+Supercell's anti-cheat, the struct offsets break on every patch (so you are
+re-reversing the memory layout continuously, not once), and it carries a
+near-certain account ban.
+
+**Packet interception** was rejected because the protocol is encrypted with
+certificate pinning, and — more fundamentally — the game is *server-authoritative*.
+You would be doing significant work to obtain data that is already rendered on
+screen in front of you.
+
+**Screen capture** is therefore not a shortcut or a fallback. For a closed
+client, constructing the interface yourself is the standard and correct answer;
+it is the same interface Blizzard handed DeepMind as SC2LE, except we build it.
+
+### 3.9 Minimum-viable collision goes in *before* any training run we keep
+
+Previously deferred (old §7.3); upgraded to required. The reason is not
+fidelity in the abstract — it is that **RL policies ruthlessly exploit what the
+sim gets wrong** (§6.2). With no collision, the policy can stack five units on
+one tile into an impossible deathball; if that wins in sim, the policy *will*
+converge on it, and the strategy is pure fiction on the real client.
+
+Minimum viable = soft radial separation among ground units with mass weighting
+from `cards.py` (heavier displaces lighter, air exempt), or at the very least a
+per-cell occupancy cap. Full push physics can come later.
+
+Implementation notes (from feasibility analysis):
+- ~100–200 lines per engine. O(n²) is trivial at ~30 live entities; in the
+  batched layout it is a broadcasted `(B, 64, 64)` distance computation. Expect
+  roughly **2–4× per-tick cost** in the batched engine — priced against the
+  batched throughput number (§11 step 1).
+- **Both engines must use the same simultaneous (Jacobi-style) resolution**:
+  compute all displacements from pre-tick positions, then apply. Sequential
+  pair-by-pair in `engine.py` vs simultaneous in `batch.py` diverges
+  immediately and kills the agreement test. Same class of bug as the
+  slot-allocation one §5 already caught — pick the convention first, implement
+  it twice identically.
+- Collision couples every unit's position to every other's, so the bit-exact
+  agreement window will shrink. Holding the 500-tick bar should remain
+  achievable with the simultaneous scheme.
+- The physics constants cannot be verified on paper (community wikis give
+  approximate radii/mass classes only). Implement behind a config flag now,
+  tune later against replay divergence (§6.4).
+
+### 3.10 Grid resolution: config switch now, train coarse first
+
+(Resolves old §7.2.) The engine already runs continuous coordinates
+internally; the grid is purely the action/observation discretisation, so the
+switch is nearly free (~325 head params either way) and nothing should
+hard-code 144 cells.
+
+Train at coarse 9×16 first, for two reasons:
+1. **Exploration/credit assignment**, not parameter count: 2,305 actions is
+   architecturally free, but each specific placement gets 4× less data early
+   on. The conv head's translation-awareness blunts this a lot, but coherent
+   play still arrives later.
+2. **Tile precision has nothing to push against yet.** Most of what makes
+   tile-exact placement valuable (building pulls, tank screening,
+   body-blocking) runs through collision. Precision without those mechanics is
+   precision against fake geometry. **Tile precision and collision fidelity
+   should land together.**
+
+Softly held: if batched throughput comes back huge, trying full resolution from
+the start costs one training run.
+
+### 3.11 Domain-randomise mechanics parameters during training
+
+CR interactions are **threshold-based**: whether a spell one-shots a unit,
+whether a Musketeer kills a Hog before it reaches the tower. A few percent of
+HP error flips those breakpoints, and the policy learns spell values and
+defensive commitments that are simply wrong.
+
+Two-part mitigation:
+1. **Verify card stats** against statsroyale / the wiki before any run we keep
+   (a day of grunt work; not optional).
+2. **Jitter stats, speeds, and timings a few percent per episode** — the
+   standard sim-to-real domain-randomisation result. The policy learns
+   "Fireball *usually* nearly kills a Musketeer" instead of memorising a false
+   breakpoint; wrong constants become robustness instead of exploits. A few
+   lines in `cards.py` loading. This is the mechanics-level twin of the
+   perception-noise injection in §11.
+
+### 3.12 Two training runs are inherent to the plan
+
+The deployable policy must be trained on *degraded* observations — the
+detector's real error profile plus real observation delay injected into the sim.
+That error profile cannot be known until perception exists. So:
+
+- **Run 1** — clean state. Validates the training loop, produces a policy that
+  plays coherently, becomes a league seed. Partly a plumbing shakedown; its
+  fidelity shortcuts are acceptable.
+- **Run 2** — perception-shaped noise + measured delay. The one that ships.
+
+Perception is built **during** run 1, not after it: training runs are
+unattended machine time, the layers are independent by design, and run 2's
+input (the error profile) is exactly what the perception groundwork produces.
+Budgeting only one run means either deploying a clean-state policy that
+underperforms, or discovering the retrain at the worst time.
+
+The one perception concern that cannot wait: the **timing model** (§7.1) must
+be in the env before any run we keep — a policy trained with instant reflexes
+and redeployed with ~300 ms of latency loses the reactions it learned.
+
+---
+
+## 4. What exists now
+
+### 4.1 File map
+
+```
+crsim/
+  cards.py        Card database. Approximate tournament-standard (level 11)
+                  stats. ALL stats live here so a rebalance is a one-file edit.
+                  Two archetype decks defined (hog cycle, giant beatdown).
+  engine.py       Single-match reference engine. Readable. The oracle.
+  batch.py        Batched engine, B matches in lockstep, (NCOL, B, E) layout.
+                  What training should use.
+  env.py          Gym-style wrapper: observation encoding, action decode,
+                  action masking, reward shaping. Perspective-flips the board
+                  for side 1 so both players always see themselves at the
+                  bottom (without this, self-play learns the game twice).
+  bots.py         RandomBot, ScriptedBot (single-env baselines).
+  batch_bots.py   BatchRandomBot, BatchScriptedBot (vectorised ports).
+  policy.py       CRPolicy: conv trunk + spatial action head + value head.
+                  FlatHeadPolicy kept only for the parameter comparison.
+tests/
+  test_agreement.py   Validates batch.py against engine.py. Run this after ANY
+                      mechanics change to either engine.
+benchmark.py      Throughput measurement, separates engine cost from obs cost.
+capture_bench.py  Standalone. Times screen-capture backends on the target
+                  machine (dxcam / mss / PIL / adb).
+```
+
+Planned but not yet written: the duel harness (§6.4), the rollout visualiser
+(§6.4), the PPO loop.
+
+### 4.2 Key constants
+
+| Constant | Value | Notes |
+|---|---|---|
+| `TPS` | 10 | Real game is 60. 10 Hz is enough fidelity (hitspeeds 0.8–1.8s, speeds 0.75–2.0 tiles/s) and 6x cheaper. |
+| `action_every` | 0.2 s | Agent decision rate = 5 Hz. **Likely needs changing — see §7.1.** |
+| `GRID_W, GRID_H` | 9, 16 | 2x2 tiles per cell. Arena is 18x32 tiles. To become a config switch (§3.10). |
+| `N_SPATIAL` | 11 | Observation channels |
+| `N_SCALAR` | 94 | elixir, rates, time, 4 hand one-hots, next card, 6 tower HP, crowns, overtime flag |
+| `N_ACTIONS` | 577 | `1 + 4 * 9 * 16` (2305 at full resolution) |
+| `MAX_ENTITIES` / `MAX_E` | 64 | Slots 0–5 are towers and are never reused |
+| `RETARGET_PERIOD` | 0.3 s | Targeting is not recomputed every tick |
+| `SIGHT` | 5.5 tiles | Troop aggro radius floor |
+| Arena | 18 x 32 tiles | River at y=16, bridges at x=3.5 and x=14.5 |
+| Towers | king 4008 HP, princess 2534 HP | Side 0 at y≈2.5/6.5, side 1 at y≈29.5/25.5 |
+| Elixir | 2.8 s each, cap 10, start 5 | Double at t=120, triple in overtime |
+| Match | 180 s regular + 120 s overtime | Tied at expiry → lowest tower HP fraction loses |
+
+Reward shaping (in `env.py`): potential-based on crown differential
+(`W_CROWN=1.0`) plus tower-HP differential (`W_TOWER=0.5`), a small elixir-leak
+penalty (`W_LEAK=0.002`), and a `±3.0` terminal. Potential-based shaping is used
+deliberately so it does not change the optimal policy. Sparse win/loss alone is
+too thin for ~900-step episodes.
+
+### 4.3 Measured numbers — do not re-derive these
+
+All on **1 CPU core, no GPU** (sandbox constraint). Your hardware will be much
+faster; the *ratios* are the useful part.
+
+**Simulator throughput** (`python benchmark.py 20`):
+
+```
+raw engine (no obs, no actions)      6.9 match/s     1251x realtime
+engine + scripted policy             2.2 match/s      393x realtime
+full env (obs both sides + masks)    1.5 match/s      241x realtime
+```
+
+Observation encoding was 46% of runtime before optimisation; it was reduced by
+fusing ten `np.add.at` scatters into one, preallocating the scalar buffer
+instead of concatenating Python lists, and caching deploy-legality grids keyed
+on a tower-version counter.
+
+**Batched engine throughput: NOT YET MEASURED.** The benchmark timed out in the
+sandbox. `benchmark.py --batched` exists and tries B = 64, 256, 1024. **Running
+this on real hardware is the single most useful next measurement** — it sets the
+entire training budget, and it prices the 2–4× collision slowdown (§3.9).
+
+**Policy network** (`crsim/policy.py`, `compare_heads()`):
+
+```
+action space          : 577
+obs                   : spatial 11x16x9 + 94 scalars
+shared trunk          :    317,313 params
+spatial head (conv1x1):        325 params
+flat head (dense)     :  5,318,209 params
+TOTAL spatial-head net:    317,638 params
+```
+
+**Policy latency**, 1 CPU thread:
+
+```
+batch 1  (deployment)      2.60 ms/fwd        384 obs/s
+batch 256 (training)     281.22 ms/fwd        910 obs/s
+```
+
+2.6 ms on one CPU thread means the decision network is effectively free on a
+modern GPU. Perception will be ~100% of the deployment latency budget.
+
+**Sampling behaviour**, same observation 2000 times:
+
+```
+361 of 577 actions legal at that step
+301 distinct actions sampled
+entropy 5.49 nats (uniform over 361 legal = 5.89)
+illegal actions sampled: 0
+```
+
+**Baseline sanity checks:**
+
+```
+ScriptedBot vs RandomBot (mirror deck)   40 - 0     ordering is correct
+ScriptedBot vs ScriptedBot, 200 matches  108 - 92   ~symmetric (within noise)
+no-op vs no-op                           draw, full tower HP, 286s elixir leak
+```
+
+`ScriptedBot` beating `RandomBot` 40–0 matters: a fresh policy gets almost no
+reward gradient from random-vs-random, so `ScriptedBot` is the bootstrap
+opponent.
+
+**Action mask coverage** (verified empirically):
+
+```
+                       START          AFTER enemy left princess tower falls
+Cannon (troop)         72/144 cells   92/144 cells  (opponent's left half opens)
+Fireball (spell)      144/144 cells  144/144 cells  (whole arena from t=0)
+```
+
+So spells reach the entire board immediately, troops get the extended zone
+behind a fallen enemy princess tower, and the policy never has to *learn* the
+rule. It does have to learn to *exploit* the opening, which happens naturally
+because matches run to completion.
+
+---
+
+## 5. Validated invariants
+
+`tests/test_agreement.py` is the most important test in the repo. **Run it after
+any mechanics change to either engine.**
+
+It does two things, because bit-exactness across a full match is not achievable
+here — the sim is chaotic, and float accumulation order in `np.add.at` differs
+between the two implementations, so one tick's difference in one unit's death
+shifts slot allocation and the games separate completely.
+
+1. **Exact state agreement over the opening ticks** under a deterministic action
+   schedule with deck shuffling disabled. Currently achieves **1120 ticks
+   (112.0 seconds)** of bit-exact agreement across entity positions, HP,
+   cooldowns, deploy timers, elixir, crowns and both hands. Threshold to pass is
+   500 ticks.
+2. **Statistical equivalence** over 128 matches per engine:
+
+```
+                      single   batched    diff
+side-0 win rate        0.266     0.227   0.039  ok
+side-1 win rate        0.734     0.773   0.039  ok
+draw rate              0.000     0.000   0.000  ok
+mean crowns s0         0.297     0.289   0.008  ok
+mean crowns s1         0.906     0.914   0.008  ok
+mean duration (s)    198.778   200.652   1.874  ok
+```
+
+A third test is planned: the **duel harness** (§6.4), which validates the sim
+against the *real game* rather than against itself.
+
+### Bugs this test already caught
+
+- **Card cycle permutation.** The batched engine was shifting the whole hand
+  left on play. Real CR refills the *played slot in place* and sends the played
+  card to the back of the 8-card cycle; the other three hand positions do not
+  move. This silently desynchronises which cards the policy thinks it holds.
+  Fixed in `batch.py`'s `CYCLE_PERM`, which is written out explicitly for this
+  reason.
+- **Dead-target handling.** The two engines disagreed on whether a unit whose
+  target died walks toward the corpse's stale coordinates or holds position.
+  Both now hold position until the next retarget (≤0.3 s).
+- **Entity slot allocation.** Aligned `MAX_ENTITIES` (128 → 64) and made both
+  allocators pick the lowest free non-tower slot, because entity index is the
+  tie-break for `argmin` in targeting — a different slot policy produces a
+  different (still valid, but non-comparable) game.
+
+---
+
+## 6. Sim fidelity: gaps, transfer criteria, and how fidelity is measured
+
+### 6.1 Known gaps
+
+These are deliberate and documented in `batch.py`'s module docstring, in rough
+order of concern:
+
+1. **No unit pushing / collision.** Real tanks screen the units behind them.
+   Biggest gap — and now scheduled *before* training, not deferred, because it
+   is exploitable (§3.9, §6.2).
+2. **Waypoint pathing, not grid pathing.** Ground units route to the nearest
+   bridge if they need to cross, then go straight to target. They will not path
+   around buildings. (~a week to fix properly; the most annoying remaining item.)
+3. **No stun / slow / knockback.** Zap is pure damage here. A missing-skill gap
+   (§6.2): the policy never learns Zap-timing defense, a real skill it needs on
+   the live client. Per-entity status timers; a day or two to add.
+4. **No spawner or charge mechanics.** A couple of days.
+5. **Card stats are approximate level-11 values** from community wikis, not
+   verified current. Supercell rebalances often. **Breakpoint-critical — see
+   §3.11.** Verify before any run we keep.
+6. **No observation delay modelling.** See §7.1. Must precede any run we keep
+   (§3.12).
+
+Closing the full list is roughly **2–4 weeks** of sim work, with collision
+carrying almost all of the throughput cost and pathing almost all of the
+implementation pain. Not all of it is needed before run 1.
+
+### 6.2 What "good enough" means — exploitability, not accuracy
+
+The sim does not need to be accurate everywhere; it needs to be accurate **in
+the dimensions the policy's decisions flow through**. An RL policy learns the
+exact game it is given, including the bugs. Triage every inaccuracy into three
+bins:
+
+1. **Inaccuracies the policy exploits — fatal.** Impossible unit stacking, a
+   spell that is secretly overpowered in sim. The policy builds its strategy
+   *on* the error, and that strategy evaporates on the real client. Must fix.
+2. **Inaccuracies the policy is robust to — harmless.** Movement speed off by
+   5%, imperfect pathing curvature. The winning strategy does not change; the
+   policy never notices. Domain randomisation (§3.11) deliberately moves errors
+   from bin 1 into this bin.
+3. **Missing mechanics that omit real skills — degrading, not breaking.** No
+   stun means no Zap-timing; no pushing means naive defensive micro. The policy
+   still plays a coherent game, with blind spots a good opponent punishes.
+
+Definition: **the strategies that win in the sim must also be legal and winning
+in the real game, and the sim must not reward strategies reality forbids.**
+
+### 6.3 What must be right: the strategic skeleton
+
+For the policy to be playing "Clash Royale" at all, the sim must get right:
+elixir economy and rates, the card cycle, targeting rules, tower behaviour, and
+the **interaction graph** — roughly who beats whom and at what elixir trade.
+
+If those hold, the policy learns the real game's **macro layer** (elixir
+advantage, lane pressure, counter-pushing, defend-vs-commit), and that layer
+transfers, because it depends on the economy and the counter-table, not on
+pixel-perfect physics. What degrades with fidelity is the **micro layer**:
+exact placements, kiting, screening — only as good as the mechanics modeled.
+
+This is the standard sim-to-real result from robotics: policies transfer from
+simulators *known* to have wrong physics, provided the policy cannot over-fit
+to the exact wrong values (§3.11) and the task-relevant structure is right.
+
+**Expectation calibration.** Beating the in-game AI / mid-ladder is realistic
+with the current design plus §3.9–§3.12. Top-ladder human parity is not, until
+pushing, tile-precise placement, and stuns are in — high-level CR is
+substantially *made of* those mechanics. That is fine; they are staged
+additions, but nobody should expect the first trained policy to be that.
+
+### 6.4 How fidelity is measured, cheapest first
+
+Sim fidelity has no free oracle the way perception does (labeled frames), so we
+build the measurements:
+
+1. **Duel harness** (planned, add to `tests/`). Script 1v1 duels: spawn X vs Y
+   in the sim, record who survives and with how much HP, compare against the
+   community-documented interaction table (Musketeer kills Baby Dragon,
+   Valkyrie clears a Skeleton Army, …). Automatable, runnable today, and it
+   tests exactly the layer that must be right (§6.3). Passing the counter-table
+   over the 8-card deck's pairwise matchups means the strategic layer the sim
+   teaches is real.
+2. **Rollout visualiser + human eyeball test** (planned). A dead-simple debug
+   view of sim rollouts — matplotlib dots on the arena grid is plenty. This is
+   *not* the renderer §2.3 warns against: it lives outside the training loop.
+   A CR player watching ten matches of a trained policy spots degenerate or
+   impossible play in minutes. Also wanted for debugging training anyway.
+3. **Meta-principle probes.** Does the trained policy punish overcommitment,
+   defend with positive elixir trades, counter-push? If sim-optimal play
+   violates common CR knowledge, the sim is teaching the wrong game.
+4. **Replay-divergence oracle.** Run the perception stack over real match video
+   (the replay dataset, §10), seed the sim with the same board state and card
+   plays, and measure divergence over the following seconds — who wins the
+   bridge fight, how long the tower survives. Turns "is the sim faithful?" from
+   a deploy-time surprise into a number, tells you *which* gap to close next
+   with evidence, and doubles as real-frame exercise for the perception stack.
+   Also the tuning signal for collision constants (§3.9).
+
+---
+
+## 7. Open questions
+
+### 7.1 Action rate and observation delay are two different knobs
+
+The env models **action rate** (`action_every`, currently 5 Hz). It does **not**
+model **observation delay** — how stale the state you act on is.
+
+Both need to match reality. The reference project (§10) reports ~120 ms decision
+and ~240 ms perception fusion on an RTX 4060 laptop, i.e. roughly 3 decisions
+per second, and shipped separate "with delay" and "no delay" policy variants —
+which tells you this matters in practice.
+
+The better fix than making perception faster is to **pipeline** it: start frame
+N+1's perception while deciding on frame N. That converts latency into
+throughput. The cost is acting on state that is one frame stale, which must then
+be modelled in the sim or you will train a policy with reflexes it will not have
+at deployment.
+
+**Action item:** add an observation-delay buffer to `env.py` and set the action
+rate from a real measurement, before spending GPU-days on training. Required
+before any run we keep (§3.12).
+
+### 7.2 Grid resolution — RESOLVED
+
+Settled as §3.10: config switch now, train coarse first, full resolution lands
+together with collision.
+
+### 7.3 Collision / pushing — RESOLVED
+
+Settled as §3.9: minimum-viable collision before any training run we keep;
+full push physics staged later, tuned against replay divergence.
+
+### 7.4 Perception latency — the levers, in rough order of payoff
+
+Not yet exercised, but worth having written down before anyone starts
+micro-optimising the wrong layer. None of these are disk I/O; nothing in this
+pipeline should ever touch disk.
+
+1. **Emulator instead of a phone.** Removes H.264 decode and the USB/wifi hop
+   entirely; you capture a framebuffer instead. Probably the largest single win
+   and it is free.
+2. **One ML framework, not three.** The reference project runs JAX, PyTorch and
+   PaddlePaddle in the same pipeline — separate runtimes, separate memory pools,
+   no fused execution. Cross-framework dispatch overhead is likely a large chunk
+   of their 240 ms.
+3. **Drop OCR.** Template-match the timer against fixed digit crops instead of
+   running a full detect-then-recognise OCR pipeline on it. PaddleOCR routinely
+   costs 30–100 ms.
+4. **Batch the detectors** into one forward pass rather than sequential calls.
+5. **Keep the frame resident on the GPU** for the whole chain; one host→device
+   transfer in, one small result transfer out. Pinned memory for the transfer.
+6. **Shared memory instead of pickling** if perception stays split across
+   processes. This is the one place where "keep it all in RAM" literally applies.
+7. **Pipeline rather than accelerate** (§7.1) — often beats all of the above.
+
+### 7.5 Training algorithm details
+
+PPO with a league is the default plan (§8) but the specifics — opponent pool
+size, PFSP curve, entropy schedule, GAE parameters — are unchosen. This phase
+is the research-flavoured part of the project: self-play RL is famously fiddly
+(reward scale, entropy collapse, league drift into rock-paper-scissors), and it
+is where estimates can quietly slip from weeks to months. The batched
+throughput number decides how fast failed runs can be iterated through — one
+more reason it is measurement number one.
+
+---
+
+## 8. Self-play curriculum
+
+1. **Fixed mirror deck first.** One 8-card deck, both sides. Do not train across
+   100+ cards until the policy can play eight competently. (This also shrinks
+   the perception problem to ~20 classes — §3.7.)
+2. **Bootstrap against `ScriptedBot`, not random.** Random-vs-random yields
+   almost no reward gradient. `ScriptedBot` beats `RandomBot` 40–0, so it is a
+   real signal floor. The first PPO loop needs no league — just this fixed
+   opponent.
+3. **Then league self-play** with an opponent pool: roughly 70% latest
+   checkpoint, 30% sampled history. Pure latest-vs-latest cycles and collapses
+   into rock-paper-scissors strategies. Run 1's final policy (§3.12) seeds the
+   pool.
+4. **PFSP weighting** — prioritise opponents you beat 30–70% of the time.
+5. **Only then expand the card pool.** Remember the action space does not grow
+   (§3.2); only the observation does.
+
+Orthogonal to this ladder: the clean-run / degraded-run split (§3.12).
+
+---
+
+## 9. Traps and gotchas
+
+**`adb exec-out screencap -p` is 150–400 ms per frame.** It PNG-encodes on the
+device and ships megabytes over USB, every frame. People build bots on this and
+wonder why they get 3 FPS. Use a desktop framebuffer grab against an emulator
+window (typically sub-5 ms) or scrcpy's continuous H.264 stream. `capture_bench.py`
+measures this on the target machine — run it before optimising anything else.
+
+**Enemy elixir is not observable.** The sim hands the policy exact opponent
+elixir (`s[1]`). On the real client you must reconstruct it from match time
+minus the cards you saw them play. Miss one play and your estimate is
+permanently off by that card's cost. Mitigations: re-anchor whenever they are
+clearly capped at 10, and train with noise on that scalar so the policy does not
+over-trust it.
+
+**The tile→pixel mapping is not affine.** CR draws the arena with mild
+perspective, so the far half is slightly narrower. A single homography (or a
+small calibration lookup) fixes it, and since the camera is fixed you calibrate
+once per emulator resolution. The same mapping runs in reverse for actions:
+policy outputs a flat index → `(slot, x, y)` → homography → tap the card, then
+tap the arena.
+
+**Do not confuse "feature fusion time" with capture time.** The reference
+project's ~240 ms is the whole perception stack (two YOLO detectors, two ResNet
+classifiers, PaddleOCR, plus fusion across three ML frameworks and process
+boundaries). The README does not break it down. Capture is probably 10–25 ms of
+it; PaddleOCR is the likely hog. Measure your own stack rather than inheriting
+that number.
+
+**Reward from vision is a mistake nobody makes on purpose.** Even pixel-based
+agents read score and terminal state from the emulator, not by OCR'ing the
+screen. Get crowns and match end from the most reliable signal available.
+
+**The policy exploits what the sim gets wrong.** See §6.2. Any mechanics
+shortcut must be checked against the question "can a policy win *because of*
+this shortcut?" — if yes, it is not a shortcut, it is a training-data bug.
+
+---
+
+## 10. External resources
+
+**KataCR** — `github.com/wty-yy/KataCR`, MIT, ~440 stars. The most complete
+public attempt at this problem, an undergraduate thesis. Full stack: YOLOv8
+detection, ResNet classifiers for hand cards and elixir, PaddleOCR for text,
+scrcpy for capture, and offline RL policies (StARformer, Decision Transformer).
+Useful specifics from it:
+
+- With ~150 classes, **one detector was not enough** — they moved to a
+  combination of YOLOv8 detectors partitioned by sprite-size band. (This
+  complexity does not apply to us initially — our fixed-deck problem is ~20
+  classes, §3.7.)
+- Reported ~120 ms per decision and ~240 ms feature fusion on an RTX 4060
+  laptop. Their 120 ms decision cost comes from a sequence model over a 50-step
+  history; a small conv net is orders of magnitude cheaper (see §4.3).
+- **Calibrate expectations:** they showcase winning games against an in-game
+  ~8000-trophy AI, but mean total reward across 20 test episodes was negative
+  for every policy variant (best around −4.7 ± 3.1). The exact reward convention
+  is not documented, so read that as "did not reach clear parity" rather than a
+  precise figure. Perception is the easy half. Note also their policy pipeline
+  (offline RL, capped near demonstrator level) is much weaker than self-play
+  PPO — their result is our floor, not our ceiling.
+
+**Clash-Royale-Detection-Dataset** — same author, MIT. 154 classes, 4,654 sprite
+cut-outs tagged by faction, plus a `generator.py` that composites them into
+labelled synthetic frames for YOLOv8 training. Pretrained detector weights
+published. **This is the highest-value external asset for this project.**
+
+**Clash-Royale-Replay-Dataset** — same author. Trajectories extracted from match
+video. Relevant to §3.1's caveat, and the input to the replay-divergence
+fidelity oracle (§6.4).
+
+**Roboflow Universe** — several community CR detection sets, one with ~1,800
+annotated images covering cards, HP bars and towers. Smaller than the synthetic
+pipeline, but useful as held-out *real*-frame validation for a model trained on
+synthetic data.
+
+**Official API** — `developer.clashroyale.com`. Decks, crowns, trophies. No
+actions. See §3.1.
+
+---
+
+## 11. Next steps, in priority order
+
+Rough timeline: steps 1–7 are the pre-training package, ~**3–4 weeks** to the
+first run we keep (run 1 could start earlier without collision, but see §3.9).
+Steps 8–9 overlap by design.
+
+1. **Measure batched throughput on real hardware.** `python benchmark.py 20 --batched`.
+   Sets the training budget, prices the collision slowdown, and decides how
+   fast failed training runs can be iterated. Still the biggest unknown.
+2. **Verify card stats** against statsroyale / the wiki (§3.11). A day.
+   Breakpoint errors corrupt learned spell/defense values.
+3. **Fix the timing model.** Observation-delay buffer in `env.py`;
+   `action_every` from a real measurement (§7.1). Before training, not after.
+4. **Build the duel harness** (§6.4) and validate the 8-card deck's pairwise
+   interaction table against community-known outcomes.
+5. **Minimum-viable collision** in both engines (§3.9), same simultaneous
+   resolution convention, `test_agreement.py` green, duel harness re-run.
+6. **Make grid resolution a config switch** (§3.10). Train coarse first.
+7. **Add mechanics-level domain randomisation** (§3.11) and the rollout
+   visualiser (§6.4).
+8. **PPO loop vs ScriptedBot → run 1** (clean state). One to two weeks of
+   loop-building including the debugging vectorized RL always demands. League
+   comes after the policy beats ScriptedBot reliably.
+9. **During run 1: perception groundwork.** Pull the KataCR dataset and
+   pretrained weights; fixed-geometry OpenCV scalars; homography calibration;
+   `capture_bench.py` on the target machine. Try released weights before
+   training any detector (§3.7).
+10. **Measure the detector's error profile** — miss rate, false positives,
+    localisation error, class confusion matrix. Validate on Roboflow real
+    frames. Run the replay-divergence oracle (§6.4) as soon as the stack can
+    read video.
+11. **Inject the error profile + measured delay into the sim → run 2.** This is
+    where transfer actually happens: domain randomisation at the *state* level,
+    orders of magnitude cheaper than randomising renders. Run 2 is the
+    deployable policy (§3.12).
+12. **League self-play + PFSP** per §8; then expand the card pool (observation
+    grows, action space does not — §3.2).
+
+---
+
+## 12. Health check commands
+
+```bash
+# Validate the batched engine against the reference. Run after ANY mechanics change.
+python tests/test_agreement.py          # expect OVERALL: PASS
+
+# Simulator throughput
+python benchmark.py 20
+python benchmark.py 20 --batched         # not yet run on real hardware
+
+# Policy sizing and latency
+python -c "from crsim.policy import compare_heads; compare_heads()"
+
+# Screen capture latency (run with the emulator window visible)
+python capture_bench.py 100 80 540 960   # left top width height
+
+# Planned (not yet written):
+# python tests/test_duels.py             # counter-table vs community-known outcomes
+```
+
+Dependencies: `numpy` for the sim, `torch` for the policy. Nothing else is
+required for the simulator half.
+
+---
+
+## 13. Document history
+
+- **2026-08-10** — Strategy review. Confirmed the sim + structured-perception
+  approach (no viable alternative exists; §2–§3 hold). New settled decisions:
+  minimum-viable collision before any keepable run (§3.9), grid resolution as
+  a config switch with coarse-first training (§3.10), mechanics-level domain
+  randomisation + stat verification (§3.11), the two-run training plan with
+  perception built during run 1 (§3.12), fixed-deck detection scoped to ~20
+  classes starting from KataCR weights (§3.7). Reframed fidelity around
+  exploitability with a measurement ladder — duel harness, visualiser, meta
+  probes, replay-divergence oracle (§6). Expectation set: mid-ladder realistic,
+  top-ladder gated on pushing/tile-precision/stuns. Next-steps reordered (§11).
+- **Earlier** — original context document: architecture rationale, simulator +
+  batched engine + env + policy built and validated, measured numbers in §4.3.
