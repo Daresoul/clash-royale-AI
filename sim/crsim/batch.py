@@ -45,8 +45,13 @@ class BatchEngine:
     def __init__(self, B, deck0, deck1, seed=0, shuffle=True):
         self.B = B
         self.rng = np.random.default_rng(seed)
-        self.tick_count = 0
-        self.t = 0.0
+        self.tick_count = 0  # global counter: bot/env cadence only
+        # per-match clocks — auto-resetting rollouts mix match phases in one
+        # batch, so elixir rate, overtime and end checks all key off these
+        self.tick_counts = np.zeros(B, dtype=np.int64)
+        self._decks = [np.array(deck0, dtype=np.int64),
+                       np.array(deck1, dtype=np.int64)]
+        self._shuffle = shuffle
         self.done = np.zeros(B, dtype=bool)
         self.winner = np.full(B, -2, dtype=np.int8)
         self.overtime = np.zeros(B, dtype=bool)
@@ -67,20 +72,40 @@ class BatchEngine:
         self.bldg = np.zeros((B, MAX_E), dtype=bool)
         self.bonly = np.zeros((B, MAX_E), dtype=bool)
 
+        self.cycles = np.zeros((2, B, 8), dtype=np.int64)
+        for b in range(B):
+            self.reset_match(b)
+
+    def reset_match(self, b):
+        """Reinitialise match b in place (auto-reset for training rollouts).
+        Other matches are untouched; the fresh match starts at t=0."""
+        self.done[b] = False
+        self.winner[b] = -2
+        self.overtime[b] = False
+        self.duration[b] = 0.0
+        self.tick_counts[b] = 0
+        self.crowns[:, b] = 0
+        self.elixir[:, b] = E.ELIXIR_START
+        self.king_active[:, b] = False
+        self.opened[:, :, b] = False
+        self.alive[b] = False
+        self.e[:, b] = 0.0
+        self.side[b] = 0
+        self.card[b] = -1
+        self.tgt[b] = -1
+        self.fly[b] = False
+        self.tair[b] = False
+        self.bldg[b] = False
+        self.bonly[b] = False
         for i, (tx, ty) in enumerate(E.TOWER_POS):
             tower = cards.TOWER_KING if i % 3 == 0 else cards.TOWER_PRINCESS
             s = 0 if i < 3 else 1
-            self._init_entity(slice(None), i, s, -1 if i % 3 == 0 else -2,
-                              tx, ty, tower)
-
-        self.cycles = np.zeros((2, B, 8), dtype=np.int64)
-        for s, deck in enumerate((deck0, deck1)):
-            order = np.array(deck, dtype=np.int64)
-            if shuffle:
-                for b in range(B):
-                    self.cycles[s, b] = order[self.rng.permutation(8)]
-            else:
-                self.cycles[s, :] = order
+            self._init_entity(b, i, s, -1 if i % 3 == 0 else -2, tx, ty, tower)
+        for s in range(2):
+            order = self._decks[s]
+            if self._shuffle:
+                order = order[self.rng.permutation(8)]
+            self.cycles[s, b] = order
 
     # --- deploy ---------------------------------------------------------
 
@@ -167,14 +192,15 @@ class BatchEngine:
     # --- tick -----------------------------------------------------------
 
     def tick(self):
+        self.tick_count += 1
         if self.done.all():
             return
-        self.tick_count += 1
-        self.t = self.tick_count * 0.1
         act = ~self.done
+        self.tick_counts[act] += 1
+        t = self.tick_counts * 0.1  # (B,) float64, matches engine.py's t
 
         rate = np.where(self.overtime, F(3.0),
-                        F(2.0) if self.t >= 120.0 else F(1.0)).astype(F)
+                        np.where(t >= 120.0, F(2.0), F(1.0))).astype(F)
         new_el = np.minimum(self.elixir + rate * E.ELIXIR_PER_TICK,
                             E.ELIXIR_CAP)
         self.elixir = np.where(act, new_el, self.elixir)
@@ -317,6 +343,7 @@ class BatchEngine:
         self.alive &= ~dead
 
     def _end_check(self, act):
+        t = self.tick_counts * 0.1
         run = act.copy()
         c0, c1 = self.crowns[0], self.crowns[1]
         diff = c0 != c1
@@ -326,31 +353,29 @@ class BatchEngine:
         self._finish(three, lead)
         run &= ~three
 
-        if self.t >= E.REG_TIME:
-            reg = run & ~self.overtime
-            self._finish(reg & diff, lead)
-            self.overtime |= reg & ~diff
-            run &= ~reg
+        reg = run & ~self.overtime & (t >= E.REG_TIME)
+        self._finish(reg & diff, lead)
+        self.overtime |= reg & ~diff
+        run &= ~reg
 
         ot = run & self.overtime & diff
         self._finish(ot, lead)
         run &= ~ot
 
-        if self.t >= E.MAX_TIME:
-            mx = run & self.overtime
-            if mx.any():
-                frac = np.where(self.alive[:, :NT],
-                                self.e[HP][:, :NT] / self.e[MAXHP][:, :NT],
-                                F(0.0))
-                f0 = frac[:, :3].min(axis=1)
-                f1 = frac[:, 3:].min(axis=1)
-                tie_w = np.where(f0 == f1, -1,
-                                 np.where(f0 > f1, 0, 1)).astype(np.int8)
-                self._finish(mx, tie_w)
+        mx = run & self.overtime & (t >= E.MAX_TIME)
+        if mx.any():
+            frac = np.where(self.alive[:, :NT],
+                            self.e[HP][:, :NT] / self.e[MAXHP][:, :NT],
+                            F(0.0))
+            f0 = frac[:, :3].min(axis=1)
+            f1 = frac[:, 3:].min(axis=1)
+            tie_w = np.where(f0 == f1, -1,
+                             np.where(f0 > f1, 0, 1)).astype(np.int8)
+            self._finish(mx, tie_w)
 
     def _finish(self, mask, winner):
         if not mask.any():
             return
         self.done |= mask
-        self.winner[mask] = winner[mask] if winner.ndim else winner
-        self.duration[mask] = self.t
+        self.winner[mask] = winner[mask]
+        self.duration[mask] = self.tick_counts[mask] * 0.1
