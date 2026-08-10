@@ -39,6 +39,18 @@ _CX = _GX * 2 + 1.0
 _CY = _GY * 2 + 1.0
 
 
+def decode(side, action):
+    """Flat action -> (slot, world_x, world_y); None for the no-op.
+    Shared by CREnv and batch_env.BatchCREnv."""
+    if action == 0:
+        return None
+    slot, cell = divmod(action - 1, CELLS)
+    cx, cy = _CX[cell], _CY[cell]
+    if side == 1:  # observer frame is the world rotated 180 degrees
+        cx, cy = E.ARENA_W - cx, E.ARENA_H - cy
+    return slot, cx, cy
+
+
 class CREnv:
     N_ACTIONS = 1 + 4 * CELLS
 
@@ -50,14 +62,7 @@ class CREnv:
     # --- actions -------------------------------------------------------------
 
     def decode(self, side, action):
-        """Flat action -> (slot, world_x, world_y); None for the no-op."""
-        if action == 0:
-            return None
-        slot, cell = divmod(action - 1, CELLS)
-        cx, cy = _CX[cell], _CY[cell]
-        if side == 1:  # observer frame is the world rotated 180 degrees
-            cx, cy = E.ARENA_W - cx, E.ARENA_H - cy
-        return slot, cx, cy
+        return decode(side, action)
 
     def _troop_legal_cells(self, side):
         """Troop/building deploy legality per cell, observer frame. Mirrors
@@ -156,6 +161,7 @@ class CREnv:
 
     def step(self, a0, a1):
         eng = self.eng
+        was_done = eng.done
         phi = self._potential()
         for side, action in ((0, a0), (1, a1)):
             decoded = self.decode(side, action)
@@ -175,7 +181,8 @@ class CREnv:
         dphi = self._potential() - phi
         r0 = dphi - W_LEAK * leak[0]
         r1 = -dphi - W_LEAK * leak[1]
-        if eng.done and eng.winner in (0, 1):
+        # terminal pays exactly once, on the transition step
+        if eng.done and not was_done and eng.winner in (0, 1):
             bonus = TERMINAL if eng.winner == 0 else -TERMINAL
             r0 += bonus
             r1 -= bonus
