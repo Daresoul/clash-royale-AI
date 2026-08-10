@@ -24,6 +24,9 @@ def test_batched_bench_reports_positive_throughput():
 
 
 def test_rollout_bench_reports_positive_throughput():
+    # 50 steps = 10 sim-seconds: far too short for any episode to finish,
+    # so assert on step/obs throughput, not completed episodes
     r = benchmark.bench_rollout(8, steps=50)
-    assert r.matches_per_s > 0  # completed episodes per second
-    assert r.realtime_x > 0
+    assert r.steps_per_s > 0
+    assert r.obs_per_s > 0
+    assert r.matches_per_s == 0.0

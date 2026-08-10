@@ -79,6 +79,34 @@ def bench_env(n):
     return Result("full env (obs both sides + masks)", n / wall, sim_s / wall)
 
 
+def bench_rollout(batch_size, steps=2000):
+    """The training-loop number: full BatchCREnv rollouts — obs + masks for
+    both sides every step, random mask-legal actions, auto-reset keeping all
+    B slots hot. Reports completed episodes/s; obs/s = steps/s * 2B."""
+    from crsim.batch_env import BatchCREnv
+
+    rng = np.random.default_rng(0)
+    env = BatchCREnv(batch_size, seed=0, auto_reset=True)
+    episodes = 0
+    sim_s = 0.0
+    t0 = time.perf_counter()
+    for _ in range(steps):
+        a0 = np.argmax(rng.random((batch_size, env.N_ACTIONS))
+                       * env.action_mask(0), axis=1)
+        a1 = np.argmax(rng.random((batch_size, env.N_ACTIONS))
+                       * env.action_mask(1), axis=1)
+        _, _, done, info = env.step(a0, a1)
+        if done.any():
+            episodes += int(done.sum())
+            sim_s += float(info["duration"][done].sum())
+    wall = time.perf_counter() - t0
+    r = Result(f"rollout env, random policy (B={batch_size})",
+               episodes / wall, sim_s / wall)
+    r.steps_per_s = steps / wall
+    r.obs_per_s = steps * 2 * batch_size / wall
+    return r
+
+
 def bench_batched(batch_size):
     t0 = time.perf_counter()
     benv = BatchEngine(batch_size, cards.DECK_HOG_CYCLE,
@@ -96,7 +124,13 @@ def bench_batched(batch_size):
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("-")]
     n = int(args[0]) if args else 20
-    if "--batched" in sys.argv:
+    if "--rollout" in sys.argv:
+        for b in (64, 256):
+            r = bench_rollout(b)
+            print(r.row(), flush=True)
+            print(f"{'':8s}{r.steps_per_s:8.1f} env-steps/s   "
+                  f"{r.obs_per_s:9.0f} obs/s (both sides)", flush=True)
+    elif "--batched" in sys.argv:
         for b in (64, 256, 1024):
             print(bench_batched(b).row(), flush=True)
     else:
