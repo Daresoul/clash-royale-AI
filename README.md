@@ -356,6 +356,11 @@ sim/                  the simulator package (numpy only)
                     action masking, reward shaping. Perspective-flips the board
                     for side 1 so both players always see themselves at the
                     bottom (without this, self-play learns the game twice).
+    batch_env.py    Batched training env over batch.py: vectorised obs/masks/
+                    rewards + auto-reset (finished matches are reinitialised in
+                    place so all B slots stay hot). Validated against env.py
+                    the same way batch.py is validated against engine.py.
+                    THE interface training rollouts consume.
     bots.py         RandomBot, ScriptedBot (single-env baselines).
     batch_bots.py   BatchRandomBot, BatchScriptedBot (vectorised ports).
   tests/
@@ -420,7 +425,20 @@ batched engine + bots (B=256)       33.7 match/s     6668x realtime
 batched engine + bots (B=1024)      30.3 match/s     6010x realtime
 ```
 
+**Training-rollout throughput** (`python benchmark.py --rollout`: full
+`BatchCREnv` loop — obs + masks both sides every step, random mask-legal
+actions, auto-reset):
+
+```
+rollout env, B=64      10.5 match/s   3150x realtime   328 env-steps/s   42k obs/s
+rollout env, B=256      8.5 match/s   2530x realtime    66 env-steps/s   34k obs/s
+```
+
 Read of these numbers:
+- **The true training budget is ~10.5 match/s per process** (the engine's
+  37.6 minus obs/mask encoding, ~72% of the rollout loop). ~8 workers ⇒
+  ~84 match/s ⇒ 10^6 matches ≈ 1.4 days. The policy must consume ~42k obs/s
+  per process to keep up — trivial on a GPU, impossible on CPU (§7.5 note).
 - **B=64 is the sweet spot on this machine** — throughput *falls* with larger
   B (memory-bandwidth bound, single core). Scale by running ~8 worker
   processes at B=64, not by raising B: ~300 match/s ⇒ **10^6 matches in
@@ -889,6 +907,7 @@ python3 tests/test_agreement.py          # expect OVERALL: PASS
 # Simulator throughput (M1 numbers in §4.3)
 python3 benchmark.py 20
 python3 benchmark.py --batched           # B = 64, 256, 1024
+python3 benchmark.py --rollout           # full training-rollout loop
 
 # Planned (not yet written):
 # python3 tests/test_duels.py            # counter-table vs known outcomes
@@ -903,6 +922,18 @@ Nothing else is required for the simulator half.
 
 ## 13. Document history
 
+- **2026-08-11** — Training-facing sim infra completed: per-match clocks +
+  in-place `reset_match` in the batched engine, and `batch_env.py`
+  (vectorised obs/masks/rewards, perspective flip, auto-reset), validated
+  exactly against `env.py` as oracle. `CREnv` terminal-bonus contract fixed
+  (pays once, on the transition step). Rollout throughput measured: 10.5
+  match/s per process at B=64 with obs both sides (§4.3) — obs encoding is
+  ~72% of the loop. Settled: no game-engine rewrite (inverse problem:
+  engines do 1 instance realtime with rendering; we need thousands,
+  7000x, headless — and engine nondeterminism would kill the agreement
+  test). Sim layer is now feature-complete for training run 1; next sim
+  work is fidelity (§11 steps 2-7). Training loop is the next build, done
+  hands-on with the user.
 - **2026-08-10 (later)** — Simulator rebuilt from this document into the new
   monorepo (`sim/`), TDD, 56 tests green: cards (16-card pool), reference
   engine, batched engine, env, bots, benchmark. Exact agreement 1500/1500
