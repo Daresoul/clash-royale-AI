@@ -56,6 +56,7 @@ class BatchEngine:
         self.king_active = np.zeros((2, B), dtype=bool)
         self.opened = np.zeros((2, 2, B), dtype=bool)  # [side][lane][b]
 
+        self._rows = np.arange(B)[:, None]  # for gather-by-target indexing
         self.e = np.zeros((NCOL, B, MAX_E), dtype=F)
         self.alive = np.zeros((B, MAX_E), dtype=bool)
         self.side = np.zeros((B, MAX_E), dtype=np.int32)
@@ -203,43 +204,54 @@ class BatchEngine:
             damaged = self.e[HP, :, k] < self.e[MAXHP, :, k]
             self.king_active[s] |= damaged & act
 
-    def _select_targets(self):
-        """Vectorised twin of engine.Engine._select_target."""
-        x, y = self.e[X], self.e[Y]
+    def _hi(self):
+        """One past the highest live slot in any match. Windowing the pairwise
+        target matrices to [:hi] is exact — dead trailing slots can never be
+        chosen — and cuts (B, 64, 64) down to (B, ~20, ~20) most of the game."""
+        cols = np.nonzero(self.alive.any(axis=0))[0]
+        return int(cols[-1]) + 1 if cols.size else NT
+
+    def _select_targets(self, hi):
+        """Vectorised twin of engine.Engine._select_target. Returns (B, hi)."""
+        x, y = self.e[X, :, :hi], self.e[Y, :, :hi]
+        alive = self.alive[:, :hi]
+        side = self.side[:, :hi]
         dx = x[:, None, :] - x[:, :, None]  # [b, i, j] = x_j - x_i
         dy = y[:, None, :] - y[:, :, None]
         d2 = dx * dx + dy * dy
-        valid = self.alive[:, None, :] & (self.side[:, None, :]
-                                          != self.side[:, :, None])
-        valid &= self.tair[:, :, None] | ~self.fly[:, None, :]
-        valid &= ~self.bonly[:, :, None] | self.bldg[:, None, :]
+        valid = alive[:, None, :] & (side[:, None, :] != side[:, :, None])
+        valid &= self.tair[:, :hi, None] | ~self.fly[:, None, :hi]
+        valid &= ~self.bonly[:, :hi, None] | self.bldg[:, None, :hi]
 
         inf = F(np.inf)
         d2v = np.where(valid, d2, inf)
         best = np.argmin(d2v, axis=2).astype(np.int32)  # first-min tie-break
         best_d2 = np.take_along_axis(d2v, best[..., None], 2)[..., 0]
-        d2b = np.where(valid & self.bldg[:, None, :], d2, inf)
+        d2b = np.where(valid & self.bldg[:, None, :hi], d2, inf)
         best_b = np.argmin(d2b, axis=2).astype(np.int32)
         best_b_d2 = np.take_along_axis(d2b, best_b[..., None], 2)[..., 0]
         best = np.where(best_d2 < inf, best, -1)
         best_b = np.where(best_b_d2 < inf, best_b, -1)
 
-        reach = self.e[RNG] + E.ATK_EPS
+        reach = self.e[RNG, :, :hi] + E.ATK_EPS
         r_building = np.where(best_d2 <= reach * reach, best, -1)
         r_troop = np.where(best_d2 <= E.SIGHT * E.SIGHT, best, best_b)
-        return np.where(self.e[SPD] == 0.0, r_building,
-                        np.where(self.bonly, best, r_troop))
+        return np.where(self.e[SPD, :, :hi] == 0.0, r_building,
+                        np.where(self.bonly[:, :hi], best, r_troop))
 
     def _retarget(self, active_e):
         self.e[RT] = np.where(active_e, self.e[RT] - E.DT, self.e[RT])
         need = active_e & (self.e[RT] <= 0.0)
         if need.any():
-            self.tgt = np.where(need, self._select_targets(), self.tgt)
+            hi = self._hi()
+            tgt_new = np.full_like(self.tgt, -1)
+            tgt_new[:, :hi] = self._select_targets(hi)
+            self.tgt = np.where(need, tgt_new, self.tgt)
             self.e[RT] = np.where(need, E.RETARGET_PERIOD, self.e[RT])
 
     def _gather_target(self, arr):
         jv = np.clip(self.tgt, 0, MAX_E - 1)
-        return np.take_along_axis(arr, jv, axis=1)
+        return arr[self._rows, jv]
 
     def _movement(self, active_e):
         x, y = self.e[X], self.e[Y]
