@@ -4,6 +4,10 @@ see themselves at the bottom (without this, self-play learns the game twice).
 """
 
 
+N_SPATIAL = 11
+N_SCALAR = 94
+
+
 class CREnv:
     N_ACTIONS = 577
 
