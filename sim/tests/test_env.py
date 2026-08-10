@@ -150,6 +150,15 @@ def test_terminal_win_pays_plus_minus_3_on_top_of_shaping():
     assert abs(r0 + r1) < 1e-5  # zero-sum
 
 
+def test_stepping_a_finished_match_pays_nothing_further():
+    env = make_env()
+    env.eng.hp[3] = 0.0
+    env.step(0, 0)  # terminal step, pays the +-3 here
+    _, (r0, r1), done, _ = env.step(0, 0)
+    assert done
+    assert r0 == 0.0 and r1 == 0.0  # frozen match: no reward ever again
+
+
 def test_full_selfplay_match_runs_to_completion():
     env = make_env(shuffle=True)
     rng = np.random.default_rng(0)
