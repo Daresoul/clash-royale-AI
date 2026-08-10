@@ -1,0 +1,12 @@
+[project]
+name = "crsim"
+version = "0.1.0"
+description = "Headless Clash Royale simulator for self-play RL training"
+requires-python = ">=3.11"
+dependencies = ["numpy>=2.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

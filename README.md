@@ -17,9 +17,16 @@ Three layers, developed largely independently:
 
 | Layer | Purpose | Status |
 |---|---|---|
-| **Simulator** | Fast headless CR mechanics for self-play training | Built, tested |
-| **Policy** | Network + training loop | Network built, training loop not started |
+| **Simulator** | Fast headless CR mechanics for self-play training | Rebuilt in `sim/`, 56 tests green, benchmarked on M1 Pro |
+| **Policy** | Network + training loop | Network built in the original sandbox only — not yet in this repo; training loop not started |
 | **Perception** | Screen → structured state on the real client | Not started; design settled |
+
+This is a monorepo: `sim/` (the simulator package, exists), `training/`
+(policy + PPO loop, future), `perception/` (capture + detector + game loop,
+future). The original sandbox implementation was never exported; `sim/` is a
+from-scratch rebuild against this document (2026-08-10), TDD, with the
+validated invariants reproduced and the measured numbers re-taken on real
+hardware (§4.3, §5).
 
 The layers connect through **one contract**: the observation tensor. The policy
 never knows whether its input came from the simulator or from a screenshot.
@@ -337,27 +344,29 @@ and redeployed with ~300 ms of latency loses the reactions it learned.
 ### 4.1 File map
 
 ```
-crsim/
-  cards.py        Card database. Approximate tournament-standard (level 11)
-                  stats. ALL stats live here so a rebalance is a one-file edit.
-                  Two archetype decks defined (hog cycle, giant beatdown).
-  engine.py       Single-match reference engine. Readable. The oracle.
-  batch.py        Batched engine, B matches in lockstep, (NCOL, B, E) layout.
-                  What training should use.
-  env.py          Gym-style wrapper: observation encoding, action decode,
-                  action masking, reward shaping. Perspective-flips the board
-                  for side 1 so both players always see themselves at the
-                  bottom (without this, self-play learns the game twice).
-  bots.py         RandomBot, ScriptedBot (single-env baselines).
-  batch_bots.py   BatchRandomBot, BatchScriptedBot (vectorised ports).
-  policy.py       CRPolicy: conv trunk + spatial action head + value head.
-                  FlatHeadPolicy kept only for the parameter comparison.
-tests/
-  test_agreement.py   Validates batch.py against engine.py. Run this after ANY
-                      mechanics change to either engine.
-benchmark.py      Throughput measurement, separates engine cost from obs cost.
-capture_bench.py  Standalone. Times screen-capture backends on the target
-                  machine (dxcam / mss / PIL / adb).
+sim/                  the simulator package (numpy only)
+  crsim/
+    cards.py        Card database, 16-card pool. Approximate tournament-standard
+                    (level 11) stats. ALL stats live here so a rebalance is a
+                    one-file edit. Two archetype decks (hog cycle, giant beatdown).
+    engine.py       Single-match reference engine. Readable. The oracle.
+    batch.py        Batched engine, B matches in lockstep, (NCOL, B, E) layout.
+                    What training should use.
+    env.py          Gym-style wrapper: observation encoding, action decode,
+                    action masking, reward shaping. Perspective-flips the board
+                    for side 1 so both players always see themselves at the
+                    bottom (without this, self-play learns the game twice).
+    bots.py         RandomBot, ScriptedBot (single-env baselines).
+    batch_bots.py   BatchRandomBot, BatchScriptedBot (vectorised ports).
+  tests/
+    test_agreement.py   Validates batch.py against engine.py. Run this after ANY
+                        mechanics change to either engine. Also a pytest module.
+    test_*.py           Unit tests: cards, engine core, combat, bots, env, bench.
+  benchmark.py      Throughput measurement, separates engine cost from obs cost.
+training/             future: policy (conv trunk + spatial head), PPO + league.
+                      policy.py from the sandbox build was never exported and
+                      must be rebuilt here (sizing numbers in §4.3 are its spec).
+perception/           future: capture_bench.py, CV scalars, detector, homography.
 ```
 
 Planned but not yet written: the duel harness (§6.4), the rollout visualiser
@@ -380,6 +389,7 @@ Planned but not yet written: the duel harness (§6.4), the rollout visualiser
 | Towers | king 4008 HP, princess 2534 HP | Side 0 at y≈2.5/6.5, side 1 at y≈29.5/25.5 |
 | Elixir | 2.8 s each, cap 10, start 5 | Double at t=120, triple in overtime |
 | Match | 180 s regular + 120 s overtime | Tied at expiry → lowest tower HP fraction loses |
+| `SPELL_TOWER_FACTOR` | 0.35 | Spells deal reduced damage to crown towers, like real CR |
 
 Reward shaping (in `env.py`): potential-based on crown differential
 (`W_CROWN=1.0`) plus tower-HP differential (`W_TOWER=0.5`), a small elixir-leak
@@ -389,28 +399,45 @@ too thin for ~900-step episodes.
 
 ### 4.3 Measured numbers — do not re-derive these
 
-All on **1 CPU core, no GPU** (sandbox constraint). Your hardware will be much
-faster; the *ratios* are the useful part.
+Simulator numbers measured **2026-08-10 on the M1 Pro laptop, single process,
+Python 3.11 / numpy 2.4**, on the rebuilt `sim/` package. (The older sandbox
+numbers died with the sandbox implementation.)
 
-**Simulator throughput** (`python benchmark.py 20`):
+**Simulator throughput** (`python benchmark.py 20` in `sim/`):
 
 ```
-raw engine (no obs, no actions)      6.9 match/s     1251x realtime
-engine + scripted policy             2.2 match/s      393x realtime
-full env (obs both sides + masks)    1.5 match/s      241x realtime
+raw engine (no obs, no actions)     13.2 match/s     3946x realtime
+engine + scripted policy             3.1 match/s      610x realtime
+full env (obs both sides + masks)    1.4 match/s      405x realtime
 ```
 
-Observation encoding was 46% of runtime before optimisation; it was reduced by
-fusing ten `np.add.at` scatters into one, preallocating the scalar buffer
-instead of concatenating Python lists, and caching deploy-legality grids keyed
-on a tower-version counter.
+**Batched engine throughput** (`python benchmark.py --batched`, scripted-vs-
+random batch bots driving every match):
 
-**Batched engine throughput: NOT YET MEASURED.** The benchmark timed out in the
-sandbox. `benchmark.py --batched` exists and tries B = 64, 256, 1024. **Running
-this on real hardware is the single most useful next measurement** — it sets the
-entire training budget, and it prices the 2–4× collision slowdown (§3.9).
+```
+batched engine + bots (B=64)        37.6 match/s     7440x realtime
+batched engine + bots (B=256)       33.7 match/s     6668x realtime
+batched engine + bots (B=1024)      30.3 match/s     6010x realtime
+```
 
-**Policy network** (`crsim/policy.py`, `compare_heads()`):
+Read of these numbers:
+- **B=64 is the sweet spot on this machine** — throughput *falls* with larger
+  B (memory-bandwidth bound, single core). Scale by running ~8 worker
+  processes at B=64, not by raising B: ~300 match/s ⇒ **10^6 matches in
+  roughly 1.5 days** on this laptop. The training budget is real. This also
+  prices the 2–4× collision slowdown (§3.9) as affordable.
+- Batched is ~27x the single full env. Target selection was the hot spot
+  (67% of tick time as a full (B, 64, 64) pairwise matrix); windowing it to
+  the highest live slot and using direct fancy-index gathers doubled
+  throughput. The remaining profile is flat — further gains need
+  restructuring, not tweaks.
+- The single-env `CREnv` obs/mask path is loop-based Python and slow
+  (1.4 match/s); it is the readable reference. Training rollouts must go
+  through the batched engine (a batched obs encoder is `training/` work).
+
+**Policy network** — numbers from the original sandbox build of `policy.py`,
+kept as the spec for the `training/` rebuild (the code itself was never
+exported; **do not treat these as measured on this repo**):
 
 ```
 action space          : 577
@@ -431,7 +458,7 @@ batch 256 (training)     281.22 ms/fwd        910 obs/s
 2.6 ms on one CPU thread means the decision network is effectively free on a
 modern GPU. Perception will be ~100% of the deployment latency budget.
 
-**Sampling behaviour**, same observation 2000 times:
+**Sampling behaviour** (sandbox policy build, same caveat as above):
 
 ```
 361 of 577 actions legal at that step
@@ -440,19 +467,24 @@ entropy 5.49 nats (uniform over 361 legal = 5.89)
 illegal actions sampled: 0
 ```
 
-**Baseline sanity checks:**
+**Baseline sanity checks** (rebuilt sim, enforced by `tests/`):
 
 ```
-ScriptedBot vs RandomBot (mirror deck)   40 - 0     ordering is correct
-ScriptedBot vs ScriptedBot, 200 matches  108 - 92   ~symmetric (within noise)
-no-op vs no-op                           draw, full tower HP, 286s elixir leak
+ScriptedBot vs RandomBot (mirror deck)   64 - 0     ordering is correct
+no-op vs no-op                           draw at 300s, full tower HP
+mask <-> engine acceptance               identical for all 577 actions
 ```
 
-`ScriptedBot` beating `RandomBot` 40–0 matters: a fresh policy gets almost no
+`ScriptedBot` beating `RandomBot` 64–0 matters: a fresh policy gets almost no
 reward gradient from random-vs-random, so `ScriptedBot` is the bootstrap
-opponent.
+opponent. It got there by spell-chipping the weakest enemy tower near the
+elixir cap (gate 6.0); without that it only won ~70% — RandomBot's stray
+fireballs won HP tie-breaks at timeout. An earlier 20-match check had passed
+19/20 on seed luck; the test now runs 64 matches with a ≥60 bar. Bot changes
+must land in bots.py and batch_bots.py together (statistical equivalence
+depends on the ports staying identical).
 
-**Action mask coverage** (verified empirically):
+**Action mask coverage** (verified empirically, re-verified on the rebuild):
 
 ```
                        START          AFTER enemy left princess tower falls
@@ -478,26 +510,43 @@ between the two implementations, so one tick's difference in one unit's death
 shifts slot allocation and the games separate completely.
 
 1. **Exact state agreement over the opening ticks** under a deterministic action
-   schedule with deck shuffling disabled. Currently achieves **1120 ticks
-   (112.0 seconds)** of bit-exact agreement across entity positions, HP,
-   cooldowns, deploy timers, elixir, crowns and both hands. Threshold to pass is
-   500 ticks.
-2. **Statistical equivalence** over 128 matches per engine:
+   schedule with deck shuffling disabled. The rebuild achieves **1500 ticks
+   (150.0 seconds) — the entire test window** — of bit-exact agreement across
+   entity positions, HP, cooldowns, deploy timers, retarget timers, targets,
+   elixir, crowns and both hands. Threshold to pass is 500 ticks.
+   What makes this possible (conventions shared by both engines): float32
+   everywhere with identical expression shapes; **Jacobi (simultaneous)
+   movement** — steps computed from the pre-tick snapshot then applied;
+   damage accumulated in ascending entity-index order (`np.add.at` duplicate
+   semantics = the reference loop); argmin first-index tie-breaks; lowest-free
+   non-tower slot allocation. The batched engine may window pairwise work to
+   the highest live slot — that is exact, dead trailing slots can never win.
+2. **Statistical equivalence** over 128 matches per engine (scripted vs
+   random; the matchup is currently degenerate at 128-0 — see the §5 note on
+   diversifying it when collision lands):
 
 ```
                       single   batched    diff
-side-0 win rate        0.266     0.227   0.039  ok
-side-1 win rate        0.734     0.773   0.039  ok
+side-0 win rate        1.000     1.000   0.000  ok
+side-1 win rate        0.000     0.000   0.000  ok
 draw rate              0.000     0.000   0.000  ok
-mean crowns s0         0.297     0.289   0.008  ok
-mean crowns s1         0.906     0.914   0.008  ok
-mean duration (s)    198.778   200.652   1.874  ok
+mean crowns s0         1.000     1.000   0.000  ok
+mean crowns s1         0.000     0.000   0.000  ok
+mean duration (s)    198.051   198.329   0.278  ok
 ```
+
+Because the scripted bot now wins every match, this distribution has little
+discriminating power beyond durations/crowns; when collision lands, add a
+random-vs-random comparison (richer outcome spread, exercises tie-breaks).
 
 A third test is planned: the **duel harness** (§6.4), which validates the sim
 against the *real game* rather than against itself.
 
 ### Bugs this test already caught
+
+(Found in the original implementation. The 2026-08-10 rebuild encoded all
+three as conventions from the start — and passed exact agreement on the first
+run because of it. This list is why.)
 
 - **Card cycle permutation.** The batched engine was shifting the whole hand
   left on play. Real CR refills the *played slot in place* and sends the played
@@ -790,9 +839,9 @@ Rough timeline: steps 1–7 are the pre-training package, ~**3–4 weeks** to th
 first run we keep (run 1 could start earlier without collision, but see §3.9).
 Steps 8–9 overlap by design.
 
-1. **Measure batched throughput on real hardware.** `python benchmark.py 20 --batched`.
-   Sets the training budget, prices the collision slowdown, and decides how
-   fast failed training runs can be iterated. Still the biggest unknown.
+1. ~~Measure batched throughput on real hardware.~~ **DONE 2026-08-10** —
+   37.6 match/s at B=64 single-process on the M1 Pro; ~8 workers ⇒ 10^6
+   matches in ~1.5 days (§4.3). The budget exists; collision is affordable.
 2. **Verify card stats** against statsroyale / the wiki (§3.11). A day.
    Breakpoint errors corrupt learned spell/defense values.
 3. **Fix the timing model.** Observation-delay buffer in `env.py`;
@@ -826,31 +875,43 @@ Steps 8–9 overlap by design.
 
 ## 12. Health check commands
 
+All from `sim/`:
+
 ```bash
-# Validate the batched engine against the reference. Run after ANY mechanics change.
-python tests/test_agreement.py          # expect OVERALL: PASS
+# Full test suite (56 tests, ~75 s — the bot and equivalence tests play
+# hundreds of full matches)
+python3 -m pytest tests/ -q
 
-# Simulator throughput
-python benchmark.py 20
-python benchmark.py 20 --batched         # not yet run on real hardware
+# Validate the batched engine against the reference. Run after ANY mechanics
+# change to either engine.
+python3 tests/test_agreement.py          # expect OVERALL: PASS
 
-# Policy sizing and latency
-python -c "from crsim.policy import compare_heads; compare_heads()"
-
-# Screen capture latency (run with the emulator window visible)
-python capture_bench.py 100 80 540 960   # left top width height
+# Simulator throughput (M1 numbers in §4.3)
+python3 benchmark.py 20
+python3 benchmark.py --batched           # B = 64, 256, 1024
 
 # Planned (not yet written):
-# python tests/test_duels.py             # counter-table vs community-known outcomes
+# python3 tests/test_duels.py            # counter-table vs known outcomes
+# training/: policy sizing (compare_heads), latency
+# perception/: capture_bench.py          # screen-capture backend latency
 ```
 
-Dependencies: `numpy` for the sim, `torch` for the policy. Nothing else is
-required for the simulator half.
+Dependencies: `numpy` for the sim (`torch` only once `training/` exists).
+Nothing else is required for the simulator half.
 
 ---
 
 ## 13. Document history
 
+- **2026-08-10 (later)** — Simulator rebuilt from this document into the new
+  monorepo (`sim/`), TDD, 56 tests green: cards (16-card pool), reference
+  engine, batched engine, env, bots, benchmark. Exact agreement 1500/1500
+  ticks (full test window); statistical equivalence PASS. Batched throughput
+  measured on the M1 Pro (§11 step 1 done): 37.6 match/s at B=64
+  single-process, best at small B — scale via worker processes. §4.3/§5/§12
+  updated to the rebuilt implementation; policy numbers kept as sandbox spec.
+  New conventions recorded: Jacobi movement, spell tower-damage factor 0.35,
+  king activation on damage/princess loss, ScriptedBot spell-chip (64-0).
 - **2026-08-10** — Strategy review. Confirmed the sim + structured-perception
   approach (no viable alternative exists; §2–§3 hold). New settled decisions:
   minimum-viable collision before any keepable run (§3.9), grid resolution as
