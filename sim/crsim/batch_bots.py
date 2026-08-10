@@ -62,10 +62,27 @@ class BatchScriptedBot:
         s = self.side
         if threat >= 0 and self._defend(benv, b, threat):
             return
+        if benv.elixir[s, b] >= 6.0 and self._chip_spell(benv, b):
+            return
         if benv.elixir[s, b] >= 8.0:
             self._attack(benv, b)
-        elif benv.elixir[s, b] >= 9.8:
-            self._play_cheapest_troop(benv, b, *self._bridge_point(benv, b))
+
+    def _chip_spell(self, benv, b):
+        s = self.side
+        for slot in range(4):
+            card = cards.CARDS[int(benv.cycles[s, b, slot])]
+            if card.ctype == SPELL and benv.elixir[s, b] >= card.cost:
+                tx, ty = self._weakest_enemy_tower(benv, b)
+                return benv.play_single(b, s, slot, tx, ty)
+        return False
+
+    def _weakest_enemy_tower(self, benv, b):
+        enemy = 1 - self.side
+        best, best_hp = 3 * enemy, np.inf
+        for i in (3 * enemy + 1, 3 * enemy + 2):
+            if benv.alive[b, i] and benv.e[batch.HP, b, i] < best_hp:
+                best, best_hp = i, benv.e[batch.HP, b, i]
+        return float(benv.e[batch.X, b, best]), float(benv.e[batch.Y, b, best])
 
     def _defend(self, benv, b, threat):
         s = self.side

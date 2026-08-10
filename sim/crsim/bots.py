@@ -61,10 +61,10 @@ class ScriptedBot:
         if threat >= 0:
             if self._defend(eng, threat):
                 return
+        if eng.elixir[s] >= 6.0 and self._chip_spell(eng):
+            return
         if eng.elixir[s] >= 8.0:
             self._attack(eng)
-        elif eng.elixir[s] >= 9.8:
-            self._play_cheapest_troop(eng, *self._bridge_point(eng))
 
     # --- helpers ------------------------------------------------------------
 
@@ -98,6 +98,25 @@ class ScriptedBot:
         y = float(eng.y[threat]) + (-2.0 if s == 0 else 2.0)
         y = min(max(y, 1.0), E.ARENA_H - 1.0)
         return self._play_cheapest_troop(eng, x, y)
+
+    def _chip_spell(self, eng):
+        """Near the cap, spend a spell on the weakest enemy tower — steady
+        chip damage instead of leaking, and it wins HP tie-breaks."""
+        s = self.side
+        for slot, cid in enumerate(eng.cycle[s][:4]):
+            card = cards.CARDS[cid]
+            if card.ctype == SPELL and eng.elixir[s] >= card.cost:
+                tx, ty = self._weakest_enemy_tower(eng)
+                return eng.play(s, slot, tx, ty)
+        return False
+
+    def _weakest_enemy_tower(self, eng):
+        enemy = 1 - self.side
+        best, best_hp = 3 * enemy, np.inf  # king if both princesses are down
+        for i in (3 * enemy + 1, 3 * enemy + 2):
+            if eng.alive[i] and eng.hp[i] < best_hp:
+                best, best_hp = i, eng.hp[i]
+        return float(eng.x[best]), float(eng.y[best])
 
     def _attack(self, eng):
         s = self.side
