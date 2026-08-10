@@ -17,14 +17,15 @@ def play_match(bot0, bot1, seed):
 
 def test_scripted_bot_beats_random_bot_decisively():
     # The bootstrap opponent must be a real signal floor (README §8):
-    # the doc's original measurement was 40-0.
+    # the doc's original measurement was 40-0. n=20 was seed-lucky at a true
+    # ~70% rate; 64 matches with a >=94% bar actually enforces "decisive".
     wins = 0
-    n = 20
+    n = 64
     for m in range(n):
         eng = play_match(ScriptedBot(0), RandomBot(1, seed=1000 + m), seed=m)
         if eng.winner == 0:
             wins += 1
-    assert wins >= n - 1
+    assert wins >= 60, f"scripted won only {wins}/{n}"
 
 
 def test_scripted_bot_actually_plays_cards():

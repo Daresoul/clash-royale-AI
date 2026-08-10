@@ -10,7 +10,12 @@ the games separate completely):
 2. statistical equivalence over 128 matches per engine.
 """
 
+import os
+import sys
+
 import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from crsim import batch, cards, engine
 from crsim.batch import BatchEngine

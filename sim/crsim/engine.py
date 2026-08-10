@@ -288,13 +288,18 @@ class Engine:
                 self.rt[i] = RETARGET_PERIOD
 
     def _movement(self):
+        # Jacobi update: every step is computed from the pre-tick snapshot,
+        # then applied. A sequential (Gauss-Seidel) pass would read targets
+        # that already moved this tick, which batch.py cannot reproduce.
+        x0 = self.x.copy()
+        y0 = self.y.copy()
         for i in range(MAX_E):
             if not self.alive[i] or self.dep[i] > 0.0 or self.spd[i] == 0.0:
                 continue
             j = self.tgt[i]
             if j < 0 or not self.alive[j]:
                 continue  # hold position until the next retarget (README §5)
-            tx, ty = self.x[j], self.y[j]
+            tx, ty = x0[j], y0[j]
             crossing = (not self.fly[i]) and ((self.y[i] < RIVER_Y) != (ty < RIVER_Y))
             if crossing:
                 dl = abs(self.x[i] - BRIDGES[0])

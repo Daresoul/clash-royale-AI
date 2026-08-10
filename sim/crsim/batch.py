@@ -4,11 +4,341 @@ What training should use. Validated against engine.py (the oracle) by
 tests/test_agreement.py — run that after ANY mechanics change to either
 engine.
 
-Known fidelity gaps are documented in the README (§6): no collision/pushing,
-waypoint pathing only, no stun/slow/knockback, no spawner or charge mechanics.
+The layout makes e[HP] a contiguous (B, E) array, which is what allows
+in-place scatter-add (np.add.at on a reshaped view) to work without copying
+(README §2.4). Every formula matches engine.py verbatim — float32 throughout,
+simultaneous (Jacobi) movement, damage accumulated in ascending entity-index
+order, lowest-free-non-tower slot allocation, argmin first-index tie-breaks.
+
+Known fidelity gaps (README §6, deliberate): no collision/pushing, waypoint
+pathing only, no stun/slow/knockback, no spawner or charge mechanics.
 """
+
+import numpy as np
+
+from . import cards, engine as E
+from .cards import SPELL
+
+F = np.float32
+
+# float column indices into e[NCOL, B, MAX_E]
+X, Y, HP, MAXHP, DMG, HSPD, RNG, SPD, CD, DEP, RT, LIFE = range(12)
+NCOL = 12
+
+MAX_E = E.MAX_E
+NT = E.N_TOWERS
+
+# CYCLE_PERM[slot][k] = which old cycle position feeds new position k.
+# Real CR refills the *played slot in place* from the queue head, shifts the
+# queue, and sends the played card to the back; the other three hand slots do
+# not move. Written out explicitly because getting this wrong silently
+# desynchronises which cards the policy thinks it holds (README §5).
+CYCLE_PERM = np.array([
+    [4, 1, 2, 3, 5, 6, 7, 0],
+    [0, 4, 2, 3, 5, 6, 7, 1],
+    [0, 1, 4, 3, 5, 6, 7, 2],
+    [0, 1, 2, 4, 5, 6, 7, 3],
+], dtype=np.int64)
 
 
 class BatchEngine:
     def __init__(self, B, deck0, deck1, seed=0, shuffle=True):
-        raise NotImplementedError
+        self.B = B
+        self.rng = np.random.default_rng(seed)
+        self.tick_count = 0
+        self.t = 0.0
+        self.done = np.zeros(B, dtype=bool)
+        self.winner = np.full(B, -2, dtype=np.int8)
+        self.overtime = np.zeros(B, dtype=bool)
+        self.duration = np.zeros(B, dtype=np.float64)
+        self.crowns = np.zeros((2, B), dtype=np.int64)
+        self.elixir = np.full((2, B), E.ELIXIR_START, dtype=F)
+        self.king_active = np.zeros((2, B), dtype=bool)
+        self.opened = np.zeros((2, 2, B), dtype=bool)  # [side][lane][b]
+
+        self.e = np.zeros((NCOL, B, MAX_E), dtype=F)
+        self.alive = np.zeros((B, MAX_E), dtype=bool)
+        self.side = np.zeros((B, MAX_E), dtype=np.int32)
+        self.card = np.full((B, MAX_E), -1, dtype=np.int32)
+        self.tgt = np.full((B, MAX_E), -1, dtype=np.int32)
+        self.fly = np.zeros((B, MAX_E), dtype=bool)
+        self.tair = np.zeros((B, MAX_E), dtype=bool)
+        self.bldg = np.zeros((B, MAX_E), dtype=bool)
+        self.bonly = np.zeros((B, MAX_E), dtype=bool)
+
+        for i, (tx, ty) in enumerate(E.TOWER_POS):
+            tower = cards.TOWER_KING if i % 3 == 0 else cards.TOWER_PRINCESS
+            s = 0 if i < 3 else 1
+            self._init_entity(slice(None), i, s, -1 if i % 3 == 0 else -2,
+                              tx, ty, tower)
+
+        self.cycles = np.zeros((2, B, 8), dtype=np.int64)
+        for s, deck in enumerate((deck0, deck1)):
+            order = np.array(deck, dtype=np.int64)
+            if shuffle:
+                for b in range(B):
+                    self.cycles[s, b] = order[self.rng.permutation(8)]
+            else:
+                self.cycles[s, :] = order
+
+    # --- deploy ---------------------------------------------------------
+
+    def _init_entity(self, b, i, s, cid, ex, ey, stats):
+        self.alive[b, i] = True
+        self.side[b, i] = s
+        self.card[b, i] = cid
+        self.e[X, b, i] = F(ex)
+        self.e[Y, b, i] = F(ey)
+        self.e[HP, b, i] = F(stats.hp)
+        self.e[MAXHP, b, i] = F(stats.hp)
+        self.e[DMG, b, i] = F(stats.dmg)
+        self.e[HSPD, b, i] = F(stats.hitspeed)
+        self.e[RNG, b, i] = F(stats.range)
+        self.e[SPD, b, i] = F(stats.speed)
+        self.e[CD, b, i] = F(0.0)
+        self.e[DEP, b, i] = F(stats.deploy_time)
+        self.e[RT, b, i] = F(0.0)
+        self.e[LIFE, b, i] = F(stats.lifetime)
+        self.tgt[b, i] = -1
+        self.fly[b, i] = stats.flying
+        self.tair[b, i] = stats.targets_air
+        self.bldg[b, i] = stats.ctype == cards.BUILDING
+        self.bonly[b, i] = stats.building_only
+
+    def _free_slot(self, b):
+        free = ~self.alive[b, NT:]
+        if not free.any():
+            return -1
+        return NT + int(np.argmax(free))  # lowest free non-tower slot
+
+    def spawn_single(self, b, s, cid, ex, ey):
+        i = self._free_slot(b)
+        if i < 0:
+            return -1
+        self._init_entity(b, i, s, cid, ex, ey, cards.CARDS[cid])
+        return i
+
+    def placement_ok_single(self, b, s, card, ex, ey):
+        if not (0.0 <= ex <= E.ARENA_W and 0.0 <= ey <= E.ARENA_H):
+            return False
+        if card.ctype == SPELL:
+            return True
+        own_half = ey < E.RIVER_Y if s == 0 else ey > E.RIVER_Y
+        if own_half:
+            return True
+        lane = 0 if ex < E.ARENA_W / 2 else 1
+        if not self.opened[s, lane, b]:
+            return False
+        if s == 0:
+            return E.RIVER_Y <= ey < 26.0
+        return 6.0 < ey <= E.RIVER_Y
+
+    def play_single(self, b, s, slot, ex, ey):
+        if self.done[b]:
+            return False
+        cid = int(self.cycles[s, b, slot])
+        card = cards.CARDS[cid]
+        if self.elixir[s, b] < card.cost:
+            return False
+        if not self.placement_ok_single(b, s, card, ex, ey):
+            return False
+        self.elixir[s, b] = self.elixir[s, b] - F(card.cost)
+        self.cycles[s, b] = self.cycles[s, b][CYCLE_PERM[slot]]
+        if card.ctype == SPELL:
+            self._cast_spell(b, s, card, F(ex), F(ey))
+        else:
+            for k in range(card.count):
+                ox, oy = E.FORMATION[k]
+                ux = min(max(ex + ox, 0.0), E.ARENA_W)
+                uy = min(max(ey + oy, 0.0), E.ARENA_H)
+                self.spawn_single(b, s, cid, ux, uy)
+        return True
+
+    def _cast_spell(self, b, s, card, ex, ey):
+        r2 = F(card.radius) * F(card.radius)
+        dx = self.e[X, b] - ex
+        dy = self.e[Y, b] - ey
+        hit = self.alive[b] & (self.side[b] != s) & (dx * dx + dy * dy <= r2)
+        dmg = np.full(MAX_E, F(card.dmg), dtype=F)
+        dmg[:NT] = F(card.dmg) * E.SPELL_TOWER_FACTOR
+        self.e[HP, b] = np.where(hit, self.e[HP, b] - dmg, self.e[HP, b])
+
+    # --- tick -----------------------------------------------------------
+
+    def tick(self):
+        if self.done.all():
+            return
+        self.tick_count += 1
+        self.t = self.tick_count * 0.1
+        act = ~self.done
+
+        rate = np.where(self.overtime, F(3.0),
+                        F(2.0) if self.t >= 120.0 else F(1.0)).astype(F)
+        new_el = np.minimum(self.elixir + rate * E.ELIXIR_PER_TICK,
+                            E.ELIXIR_CAP)
+        self.elixir = np.where(act, new_el, self.elixir)
+
+        al = self.alive & act[:, None]
+        self._timers(al)
+        self._king_activation(act)
+        active_e = al & (self.e[DEP] <= 0.0)  # post-decrement, like engine.py
+        self._retarget(active_e)
+        self._movement(active_e)
+        self._attacks(active_e)
+        self._deaths(act)
+        self._end_check(act)
+
+    def _timers(self, al):
+        deploying = al & (self.e[DEP] > 0.0)
+        self.e[DEP] = np.where(deploying, self.e[DEP] - E.DT, self.e[DEP])
+        ticking = al & ~deploying
+        self.e[CD] = np.where(ticking, self.e[CD] - E.DT, self.e[CD])
+        haslife = ticking & (self.e[LIFE] > 0.0)
+        self.e[LIFE] = np.where(haslife, self.e[LIFE] - E.DT, self.e[LIFE])
+        expired = haslife & (self.e[LIFE] <= 0.0)
+        self.e[HP] = np.where(expired, F(0.0), self.e[HP])
+
+    def _king_activation(self, act):
+        for s, k in ((0, 0), (1, 3)):
+            damaged = self.e[HP, :, k] < self.e[MAXHP, :, k]
+            self.king_active[s] |= damaged & act
+
+    def _select_targets(self):
+        """Vectorised twin of engine.Engine._select_target."""
+        x, y = self.e[X], self.e[Y]
+        dx = x[:, None, :] - x[:, :, None]  # [b, i, j] = x_j - x_i
+        dy = y[:, None, :] - y[:, :, None]
+        d2 = dx * dx + dy * dy
+        valid = self.alive[:, None, :] & (self.side[:, None, :]
+                                          != self.side[:, :, None])
+        valid &= self.tair[:, :, None] | ~self.fly[:, None, :]
+        valid &= ~self.bonly[:, :, None] | self.bldg[:, None, :]
+
+        inf = F(np.inf)
+        d2v = np.where(valid, d2, inf)
+        best = np.argmin(d2v, axis=2).astype(np.int32)  # first-min tie-break
+        best_d2 = np.take_along_axis(d2v, best[..., None], 2)[..., 0]
+        d2b = np.where(valid & self.bldg[:, None, :], d2, inf)
+        best_b = np.argmin(d2b, axis=2).astype(np.int32)
+        best_b_d2 = np.take_along_axis(d2b, best_b[..., None], 2)[..., 0]
+        best = np.where(best_d2 < inf, best, -1)
+        best_b = np.where(best_b_d2 < inf, best_b, -1)
+
+        reach = self.e[RNG] + E.ATK_EPS
+        r_building = np.where(best_d2 <= reach * reach, best, -1)
+        r_troop = np.where(best_d2 <= E.SIGHT * E.SIGHT, best, best_b)
+        return np.where(self.e[SPD] == 0.0, r_building,
+                        np.where(self.bonly, best, r_troop))
+
+    def _retarget(self, active_e):
+        self.e[RT] = np.where(active_e, self.e[RT] - E.DT, self.e[RT])
+        need = active_e & (self.e[RT] <= 0.0)
+        if need.any():
+            self.tgt = np.where(need, self._select_targets(), self.tgt)
+            self.e[RT] = np.where(need, E.RETARGET_PERIOD, self.e[RT])
+
+    def _gather_target(self, arr):
+        jv = np.clip(self.tgt, 0, MAX_E - 1)
+        return np.take_along_axis(arr, jv, axis=1)
+
+    def _movement(self, active_e):
+        x, y = self.e[X], self.e[Y]
+        t_alive = self._gather_target(self.alive) & (self.tgt >= 0)
+        moving = active_e & (self.e[SPD] > 0.0) & t_alive
+        if not moving.any():
+            return
+        tx = self._gather_target(x)
+        ty = self._gather_target(y)
+        crossing = ~self.fly & ((y < E.RIVER_Y) != (ty < E.RIVER_Y))
+        dl = np.abs(x - E.BRIDGES[0])
+        dr = np.abs(x - E.BRIDGES[1])
+        bx = np.where(dl <= dr, E.BRIDGES[0], E.BRIDGES[1])
+        wx = np.where(crossing, bx, tx)
+        wy = np.where(crossing, F(E.RIVER_Y), ty)
+        stop = np.where(crossing, F(0.0), self.e[RNG])
+        dxm = wx - x
+        dym = wy - y
+        d = np.sqrt(dxm * dxm + dym * dym)
+        step = np.minimum(self.e[SPD] * E.DT, d - stop)
+        ok = moving & (d > F(1e-6)) & (step > 0.0)
+        d_safe = np.where(d > F(1e-6), d, F(1.0))
+        self.e[X] = np.where(ok, x + dxm / d_safe * step, x)
+        self.e[Y] = np.where(ok, y + dym / d_safe * step, y)
+
+    def _attacks(self, active_e):
+        t_alive = self._gather_target(self.alive) & (self.tgt >= 0)
+        can = active_e & (self.e[CD] <= 0.0) & t_alive
+        # inactive kings do not attack
+        can[:, 0] &= self.king_active[0]
+        can[:, 3] &= self.king_active[1]
+        if not can.any():
+            return
+        x, y = self.e[X], self.e[Y]
+        dxa = self._gather_target(x) - x
+        dya = self._gather_target(y) - y
+        reach = self.e[RNG] + E.ATK_EPS
+        hit = can & (dxa * dxa + dya * dya <= reach * reach)
+        if not hit.any():
+            return
+        # scatter-add in ascending (b, i) order — the same accumulation order
+        # as engine.py's loop, which matters for float bit-exactness
+        b_idx, i_idx = np.nonzero(hit)
+        flat_tgt = b_idx * MAX_E + self.tgt[b_idx, i_idx]
+        np.add.at(self.e[HP].reshape(-1), flat_tgt,
+                  -self.e[DMG, b_idx, i_idx])
+        self.e[CD] = np.where(hit, self.e[HSPD], self.e[CD])
+
+    def _deaths(self, act):
+        dead = self.alive & act[:, None] & (self.e[HP] <= 0.0)
+        for i in range(NT):  # ascending, same bookkeeping order as engine.py
+            m = dead[:, i]
+            if not m.any():
+                continue
+            owner = 0 if i < 3 else 1
+            if i % 3 == 0:
+                self.crowns[1 - owner][m] = 3
+            else:
+                self.crowns[1 - owner][m] += 1
+                lane = 0 if i % 3 == 1 else 1
+                self.opened[1 - owner, lane][m] = True
+                self.king_active[owner][m] = True
+        self.alive &= ~dead
+
+    def _end_check(self, act):
+        run = act.copy()
+        c0, c1 = self.crowns[0], self.crowns[1]
+        diff = c0 != c1
+        lead = np.where(c0 > c1, 0, 1).astype(np.int8)
+
+        three = run & ((c0 >= 3) | (c1 >= 3))
+        self._finish(three, lead)
+        run &= ~three
+
+        if self.t >= E.REG_TIME:
+            reg = run & ~self.overtime
+            self._finish(reg & diff, lead)
+            self.overtime |= reg & ~diff
+            run &= ~reg
+
+        ot = run & self.overtime & diff
+        self._finish(ot, lead)
+        run &= ~ot
+
+        if self.t >= E.MAX_TIME:
+            mx = run & self.overtime
+            if mx.any():
+                frac = np.where(self.alive[:, :NT],
+                                self.e[HP][:, :NT] / self.e[MAXHP][:, :NT],
+                                F(0.0))
+                f0 = frac[:, :3].min(axis=1)
+                f1 = frac[:, 3:].min(axis=1)
+                tie_w = np.where(f0 == f1, -1,
+                                 np.where(f0 > f1, 0, 1)).astype(np.int8)
+                self._finish(mx, tie_w)
+
+    def _finish(self, mask, winner):
+        if not mask.any():
+            return
+        self.done |= mask
+        self.winner[mask] = winner[mask] if winner.ndim else winner
+        self.duration[mask] = self.t
