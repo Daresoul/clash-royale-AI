@@ -221,8 +221,113 @@ class Engine:
         rate = 3 if self.overtime else (2 if self.t >= 120.0 else 1)
         self.elixir = np.minimum(self.elixir + F(rate) * ELIXIR_PER_TICK, ELIXIR_CAP)
 
+        self._timers()
+        self._king_activation()
+        self._retarget()
+        self._movement()
+        self._attacks()
         self._deaths()
         self._end_check()
+
+    def _timers(self):
+        for i in range(MAX_E):
+            if not self.alive[i]:
+                continue
+            if self.dep[i] > 0.0:
+                self.dep[i] = self.dep[i] - DT
+                continue
+            self.cd[i] = self.cd[i] - DT
+            if self.life[i] > 0.0:
+                self.life[i] = self.life[i] - DT
+                if self.life[i] <= 0.0:
+                    self.hp[i] = F(0.0)
+
+    def _king_activation(self):
+        for s, king in ((0, 0), (1, 3)):
+            if not self.king_active[s] and self.hp[king] < self.max_hp[king]:
+                self.king_active[s] = True
+
+    def _select_target(self, i):
+        """Nearest valid enemy; entity index is the tie-break (README §5).
+
+        Troops aggro the nearest candidate within SIGHT, else march to the
+        nearest enemy building. Building-only troops consider buildings alone.
+        Buildings (towers, cannon) only take targets inside their own range."""
+        best, best_d2 = -1, F(np.inf)
+        best_b, best_b_d2 = -1, F(np.inf)
+        for j in range(MAX_E):
+            if not self.alive[j] or self.side[j] == self.side[i]:
+                continue
+            if self.fly[j] and not self.tair[i]:
+                continue
+            if self.bonly[i] and not self.bldg[j]:
+                continue
+            dx = self.x[j] - self.x[i]
+            dy = self.y[j] - self.y[i]
+            d2 = dx * dx + dy * dy
+            if d2 < best_d2:
+                best, best_d2 = j, d2
+            if self.bldg[j] and d2 < best_b_d2:
+                best_b, best_b_d2 = j, d2
+        if self.spd[i] == 0.0:  # towers and cannon: only inside own range
+            reach = self.rng_[i] + ATK_EPS
+            return best if best >= 0 and best_d2 <= reach * reach else -1
+        if self.bonly[i]:
+            return best
+        if best >= 0 and best_d2 <= SIGHT * SIGHT:
+            return best
+        return best_b
+
+    def _retarget(self):
+        for i in range(MAX_E):
+            if not self.alive[i] or self.dep[i] > 0.0:
+                continue
+            self.rt[i] = self.rt[i] - DT
+            if self.rt[i] <= 0.0:
+                self.tgt[i] = self._select_target(i)
+                self.rt[i] = RETARGET_PERIOD
+
+    def _movement(self):
+        for i in range(MAX_E):
+            if not self.alive[i] or self.dep[i] > 0.0 or self.spd[i] == 0.0:
+                continue
+            j = self.tgt[i]
+            if j < 0 or not self.alive[j]:
+                continue  # hold position until the next retarget (README §5)
+            tx, ty = self.x[j], self.y[j]
+            crossing = (not self.fly[i]) and ((self.y[i] < RIVER_Y) != (ty < RIVER_Y))
+            if crossing:
+                dl = abs(self.x[i] - BRIDGES[0])
+                dr = abs(self.x[i] - BRIDGES[1])
+                wx = BRIDGES[0] if dl <= dr else BRIDGES[1]
+                wy = F(RIVER_Y)
+                stop = F(0.0)
+            else:
+                wx, wy = tx, ty
+                stop = self.rng_[i]
+            dx = wx - self.x[i]
+            dy = wy - self.y[i]
+            d = np.sqrt(dx * dx + dy * dy)
+            step = np.minimum(self.spd[i] * DT, d - stop)
+            if d > F(1e-6) and step > 0.0:
+                self.x[i] = self.x[i] + dx / d * step
+                self.y[i] = self.y[i] + dy / d * step
+
+    def _attacks(self):
+        for i in range(MAX_E):
+            if not self.alive[i] or self.dep[i] > 0.0 or self.cd[i] > 0.0:
+                continue
+            if i in (0, 3) and not self.king_active[self.side[i]]:
+                continue
+            j = self.tgt[i]
+            if j < 0 or not self.alive[j]:
+                continue
+            dx = self.x[j] - self.x[i]
+            dy = self.y[j] - self.y[i]
+            reach = self.rng_[i] + ATK_EPS
+            if dx * dx + dy * dy <= reach * reach:
+                self.hp[j] = self.hp[j] - self.dmg[i]
+                self.cd[i] = self.hspd[i]
 
     # --- bookkeeping --------------------------------------------------------
 

@@ -64,18 +64,24 @@ def test_ranged_unit_attacks_from_range():
 def test_ground_melee_cannot_hit_air():
     eng = make_engine()
     k = eng.spawn(0, KNIGHT, 9.0, 12.0)
-    m = eng.spawn(1, MINIONS, 9.0, 12.5)
-    run_ticks(eng, 100)
+    # spawn() places single entities; deploy the card's 3 minions by hand
+    ms = [eng.spawn(1, MINIONS, 9.0 + ox, 12.5 + oy)
+          for ox, oy in ((0.0, 0.0), (0.7, 0.0), (-0.7, 0.0))]
+    for _ in range(200):  # stop at the kill; the minions march on afterwards
+        eng.tick()
+        if not eng.alive[k]:
+            break
     assert not eng.alive[k]
-    assert eng.alive[m]
-    assert eng.hp[m] == eng.max_hp[m]
+    for m in ms:
+        assert eng.alive[m]
+        assert eng.hp[m] == eng.max_hp[m]
 
 
 def test_building_only_troop_ignores_units():
     eng = make_engine()
     h = eng.spawn(0, HOG, 9.0, 12.0)
     eng.spawn(1, MUSKETEER, 9.0, 13.0)
-    run_ticks(eng, 5)
+    run_ticks(eng, 12)  # deploy (1.0 s) gates retargeting; first retarget after
     assert eng.tgt[h] in (3, 4, 5)  # an enemy tower, not the musketeer
 
 
