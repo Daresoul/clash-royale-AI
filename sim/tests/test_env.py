@@ -135,9 +135,10 @@ def test_tower_destruction_is_rewarded_via_potential():
     env.eng.hp[4] = 0.0  # s1 left princess dies on the next tick
     _, (r0, r1), done, _ = env.step(0, 0)
     assert not done
-    # crown potential 1.0 + tower-HP potential 0.5 (fraction 1.0 lost)
-    assert abs(r0 - 1.5) < 0.01
-    assert abs(r1 + 1.5) < 0.01
+    # crown potential +1.0; the tower-HP fraction dropped when hp was set to
+    # zero BEFORE the step, so it is part of the pre-step potential already
+    assert abs(r0 - 1.0) < 0.01
+    assert abs(r1 + 1.0) < 0.01
 
 
 def test_terminal_win_pays_plus_minus_3_on_top_of_shaping():
@@ -163,4 +164,7 @@ def test_full_selfplay_match_runs_to_completion():
         if done:
             break
     assert done
-    assert abs(total.sum()) < 1e-3  # rewards stay zero-sum over a match
+    # the potential part is zero-sum; the leak penalty only ever subtracts
+    # (bounded by W_LEAK * total elixir production ~ 0.24 per side)
+    assert total.sum() <= 1e-6
+    assert total.sum() > -0.5
