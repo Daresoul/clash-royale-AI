@@ -2,9 +2,275 @@
 
 The batched engine (batch.py) is validated against this one; do not delete it
 to "reduce duplication" (README §2.5).
+
+All mutable numeric state is float32 and every formula is written to be
+reproducible verbatim in batch.py — bit-exact agreement over the opening ticks
+is a tested invariant, so any mechanics change here must be mirrored there and
+tests/test_agreement.py re-run.
 """
+
+import numpy as np
+
+from . import cards
+from .cards import BUILDING, SPELL, TROOP
+
+F = np.float32
+
+# --- time -------------------------------------------------------------------
+TPS = 10
+DT = F(0.1)
+REG_TIME = 180.0
+MAX_TIME = 300.0
+
+# --- arena ------------------------------------------------------------------
+ARENA_W = 18.0
+ARENA_H = 32.0
+RIVER_Y = 16.0
+BRIDGES = (F(3.5), F(14.5))
+GRID_W = 9
+GRID_H = 16
+
+# --- mechanics --------------------------------------------------------------
+RETARGET_PERIOD = F(0.3)
+SIGHT = F(5.5)
+ATK_EPS = F(0.05)
+SPELL_TOWER_FACTOR = F(0.35)
+
+ELIXIR_START = 5.0
+ELIXIR_CAP = F(10.0)
+ELIXIR_PER_TICK = F(0.1 / 2.8)
+
+MAX_E = 64
+N_TOWERS = 6
+# tower slots: 0 king s0, 1 princess-left s0, 2 princess-right s0,
+#              3 king s1, 4 princess-left s1, 5 princess-right s1
+TOWER_POS = [(9.0, 2.5), (3.5, 6.5), (14.5, 6.5),
+             (9.0, 29.5), (3.5, 25.5), (14.5, 25.5)]
+
+# formation offsets for multi-unit deploys, deterministic
+FORMATION = [(0.0, 0.0), (0.7, 0.0), (-0.7, 0.0), (0.0, 0.7), (0.0, -0.7)]
 
 
 class Engine:
     def __init__(self, deck0, deck1, seed=0, shuffle=True):
-        raise NotImplementedError("engine not built yet")
+        self.rng = np.random.default_rng(seed)
+        self.tick_count = 0
+        self.t = 0.0
+        self.overtime = False
+        self.done = False
+        self.winner = None
+        self.crowns = [0, 0]
+        self.elixir = np.full(2, ELIXIR_START, dtype=F)
+        self.king_active = [False, False]
+        # lane openings from fallen princess towers: [side][0=left,1=right]
+        # True means `side` may deploy troops in the enemy quarter on that lane
+        self.opened = [[False, False], [False, False]]
+
+        # entity state, struct-of-arrays, float32 like batch.py
+        self.alive = np.zeros(MAX_E, dtype=bool)
+        self.side = np.zeros(MAX_E, dtype=np.int32)
+        self.card = np.full(MAX_E, -1, dtype=np.int32)
+        self.x = np.zeros(MAX_E, dtype=F)
+        self.y = np.zeros(MAX_E, dtype=F)
+        self.hp = np.zeros(MAX_E, dtype=F)
+        self.max_hp = np.zeros(MAX_E, dtype=F)
+        self.dmg = np.zeros(MAX_E, dtype=F)
+        self.hspd = np.zeros(MAX_E, dtype=F)
+        self.rng_ = np.zeros(MAX_E, dtype=F)
+        self.spd = np.zeros(MAX_E, dtype=F)
+        self.cd = np.zeros(MAX_E, dtype=F)
+        self.dep = np.zeros(MAX_E, dtype=F)
+        self.rt = np.zeros(MAX_E, dtype=F)
+        self.life = np.zeros(MAX_E, dtype=F)
+        self.tgt = np.full(MAX_E, -1, dtype=np.int32)
+        self.fly = np.zeros(MAX_E, dtype=bool)
+        self.tair = np.zeros(MAX_E, dtype=bool)
+        self.bldg = np.zeros(MAX_E, dtype=bool)
+        self.bonly = np.zeros(MAX_E, dtype=bool)
+
+        for i, (tx, ty) in enumerate(TOWER_POS):
+            tower = cards.TOWER_KING if i % 3 == 0 else cards.TOWER_PRINCESS
+            s = 0 if i < 3 else 1
+            self._init_entity(i, s, -1 if i % 3 == 0 else -2, tx, ty, tower)
+
+        self.cycle = []
+        for s, deck in enumerate((deck0, deck1)):
+            order = list(deck)
+            if shuffle:
+                order = [order[j] for j in self.rng.permutation(8)]
+            self.cycle.append(order)
+
+    # --- card cycle ---------------------------------------------------------
+
+    @property
+    def hand(self):
+        return [self.cycle[0][:4], self.cycle[1][:4]]
+
+    @property
+    def next_card(self):
+        return [self.cycle[0][4], self.cycle[1][4]]
+
+    def _cycle_play(self, s, slot):
+        """Refill the played slot in place; played card goes to the back.
+
+        The other three hand positions do not move (README §5)."""
+        cyc = self.cycle[s]
+        played = cyc[slot]
+        cyc[slot] = cyc[4]
+        cyc[4:7] = cyc[5:8]
+        cyc[7] = played
+        return played
+
+    # --- deploy -------------------------------------------------------------
+
+    def _init_entity(self, i, s, cid, ex, ey, stats):
+        self.alive[i] = True
+        self.side[i] = s
+        self.card[i] = cid
+        self.x[i] = F(ex)
+        self.y[i] = F(ey)
+        self.hp[i] = F(stats.hp)
+        self.max_hp[i] = F(stats.hp)
+        self.dmg[i] = F(stats.dmg)
+        self.hspd[i] = F(stats.hitspeed)
+        self.rng_[i] = F(stats.range)
+        self.spd[i] = F(stats.speed)
+        self.cd[i] = F(0.0)
+        self.dep[i] = F(stats.deploy_time)
+        self.rt[i] = F(0.0)
+        self.life[i] = F(stats.lifetime)
+        self.tgt[i] = -1
+        self.fly[i] = stats.flying
+        self.tair[i] = stats.targets_air
+        self.bldg[i] = stats.ctype == BUILDING
+        self.bonly[i] = stats.building_only
+
+    def _free_slot(self):
+        for i in range(N_TOWERS, MAX_E):
+            if not self.alive[i]:
+                return i
+        return -1
+
+    def spawn(self, s, cid, ex, ey):
+        """Place one unit directly (tests / duel harness). Bypasses hand+cost."""
+        i = self._free_slot()
+        if i < 0:
+            return -1
+        self._init_entity(i, s, cid, ex, ey, cards.CARDS[cid])
+        return i
+
+    def placement_ok(self, s, card, ex, ey):
+        if not (0.0 <= ex <= ARENA_W and 0.0 <= ey <= ARENA_H):
+            return False
+        if card.ctype == SPELL:
+            return True
+        own_half = ey < RIVER_Y if s == 0 else ey > RIVER_Y
+        if own_half:
+            return True
+        # extended zone behind a fallen enemy princess tower: the enemy
+        # quarter between river and tower line, on the opened lane's half
+        lane = 0 if ex < ARENA_W / 2 else 1
+        if not self.opened[s][lane]:
+            return False
+        if s == 0:
+            return RIVER_Y <= ey < 26.0
+        return 6.0 < ey <= RIVER_Y
+
+    def play(self, s, slot, ex, ey):
+        if self.done:
+            return False
+        cid = self.cycle[s][slot]
+        card = cards.CARDS[cid]
+        if self.elixir[s] < card.cost:
+            return False
+        if not self.placement_ok(s, card, ex, ey):
+            return False
+        self.elixir[s] = self.elixir[s] - F(card.cost)
+        self._cycle_play(s, slot)
+        if card.ctype == SPELL:
+            self._cast_spell(s, card, F(ex), F(ey))
+        else:
+            for k in range(card.count):
+                ox, oy = FORMATION[k]
+                ux = min(max(ex + ox, 0.0), ARENA_W)
+                uy = min(max(ey + oy, 0.0), ARENA_H)
+                self.spawn(s, cid, ux, uy)
+        return True
+
+    def _cast_spell(self, s, card, ex, ey):
+        r2 = F(card.radius) * F(card.radius)
+        for i in range(MAX_E):
+            if not self.alive[i] or self.side[i] == s:
+                continue
+            dx = self.x[i] - ex
+            dy = self.y[i] - ey
+            if dx * dx + dy * dy <= r2:
+                dmg = F(card.dmg)
+                if i < N_TOWERS:
+                    dmg = dmg * SPELL_TOWER_FACTOR
+                self.hp[i] = self.hp[i] - dmg
+
+    # --- tick ---------------------------------------------------------------
+
+    def tick(self):
+        if self.done:
+            return
+        self.tick_count += 1
+        self.t = self.tick_count * 0.1
+
+        rate = 3 if self.overtime else (2 if self.t >= 120.0 else 1)
+        self.elixir = np.minimum(self.elixir + F(rate) * ELIXIR_PER_TICK, ELIXIR_CAP)
+
+        self._deaths()
+        self._end_check()
+
+    # --- bookkeeping --------------------------------------------------------
+
+    def _deaths(self):
+        for i in range(MAX_E):
+            if self.alive[i] and self.hp[i] <= 0.0:
+                self.alive[i] = False
+                if i < N_TOWERS:
+                    self._tower_fell(i)
+
+    def _tower_fell(self, i):
+        owner = 0 if i < 3 else 1
+        if i % 3 == 0:  # king tower: 3 crowns, immediate win
+            self.crowns[1 - owner] = 3
+        else:
+            self.crowns[1 - owner] += 1
+            lane = 0 if i % 3 == 1 else 1
+            self.opened[1 - owner][lane] = True
+            self.king_active[owner] = True
+
+    def _end_check(self):
+        if self.crowns[0] >= 3 or self.crowns[1] >= 3:
+            self._finish(0 if self.crowns[0] > self.crowns[1] else 1)
+            return
+        if not self.overtime and self.t >= REG_TIME:
+            if self.crowns[0] != self.crowns[1]:
+                self._finish(0 if self.crowns[0] > self.crowns[1] else 1)
+            else:
+                self.overtime = True
+            return
+        if self.overtime and self.crowns[0] != self.crowns[1]:
+            self._finish(0 if self.crowns[0] > self.crowns[1] else 1)
+            return
+        if self.t >= MAX_TIME:
+            f0, f1 = self.tower_hp_fraction(0), self.tower_hp_fraction(1)
+            if f0 == f1:
+                self._finish(-1)
+            else:
+                self._finish(0 if f0 > f1 else 1)
+
+    def _finish(self, winner):
+        self.done = True
+        self.winner = winner
+
+    def tower_hp_fraction(self, s):
+        """Lowest tower HP fraction for side s; dead towers count as 0."""
+        lo = 1.0
+        for i in range(3 * s, 3 * s + 3):
+            frac = float(self.hp[i] / self.max_hp[i]) if self.alive[i] else 0.0
+            lo = min(lo, frac)
+        return lo
