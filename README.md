@@ -438,7 +438,7 @@ Read of these numbers:
 - **The true training budget is ~10.5 match/s per process** (the engine's
   37.6 minus obs/mask encoding, ~72% of the rollout loop). ~8 workers ⇒
   ~84 match/s ⇒ 10^6 matches ≈ 1.4 days. The policy must consume ~42k obs/s
-  per process to keep up — trivial on a GPU, impossible on CPU (§7.5 note).
+  per process to keep up — trivial on a GPU, impossible on CPU (§7.6 note).
 - **B=64 is the sweet spot on this machine** — throughput *falls* with larger
   B (memory-bandwidth bound, single core). Scale by running ~8 worker
   processes at B=64, not by raising B: ~300 match/s ⇒ **10^6 matches in
@@ -737,7 +737,26 @@ pipeline should ever touch disk.
    processes. This is the one place where "keep it all in RAM" literally applies.
 7. **Pipeline rather than accelerate** (§7.1) — often beats all of the above.
 
-### 7.5 Training algorithm details
+### 7.5 The observation encodes no unit identity
+
+The 11 spatial channels describe a unit only as side x (ground/air/building)
+x summed HP *fraction* — a full-HP Knight and a full-HP Skeleton both read
+"1.0", absolute strength is invisible, co-located units sum (3 skeletons =
+3.0), and the feedforward policy has no memory to track what it saw deployed.
+
+Accepted for v1 because the mirror-deck curriculum (§8) shrinks the guessing
+space (8 known cards; mass + air/ground + position is a usable fingerprint)
+and because N_SPATIAL=11 keeps the perception contract small. It will bite
+when the card pool expands — the right counter depends on *what* is attacking.
+
+Upgrade path: identity channels (one plane per card type, or a per-cell
+embedding — AlphaStar feature layers at full strength). Perception will
+already have identities (the detector classifies ~20 classes; the current
+format throws that away). NOTE: the obs format is a contract — changing it
+touches env.py + batch_env.py + the network input + perception, and the
+agreement/oracle tests, together.
+
+### 7.6 Training algorithm details
 
 PPO with a league is the default plan (§8) but the specifics — opponent pool
 size, PFSP curve, entropy schedule, GAE parameters — are unchosen. This phase
