@@ -1011,8 +1011,14 @@ apply to the planned exam rooms — all verified current:
   to merely-nearer enemies), defensive buildings drop out-of-range locks,
   fallback building march still scans. This is what makes kiting,
   tank-screening and building pulls mechanically real; tile-exact pull
-  placements get validated with B8's edge-based ranges. 109 tests green,
-  agreement 1500/1500. Next: B1 splash damage.
+  placements get validated with B8's edge-based ranges. AND B1 troop
+  splash damage: area centered on the target's position (Valkyrie 2.0
+  360°, Baby Dragon 1.5), air-gated by the attacker's targets_air,
+  friendlies exempt, towers chipped at full damage (crown factors are
+  spell-only); batch twin preserves the (b, attacker, victim) ascending
+  accumulation order through one np.nonzero scatter-add, so agreement
+  stays bit-exact. 115 tests green, agreement 1500/1500. Next: B2 buffs
+  (stun/slow/freeze).
 - **2026-08-14 (night)** — Critical bug found and fixed: southbound ground
   units froze at y=16.0 mid-bridge (side-1 offense silently disabled — see
   §5's symmetry section). Found via league-run anomalies (identical nets

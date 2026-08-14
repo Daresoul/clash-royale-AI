@@ -85,6 +85,7 @@ class Engine:
         self.rad = np.zeros(MAX_E, dtype=F)
         self.sight = np.zeros(MAX_E, dtype=F)
         self.mass = np.zeros(MAX_E, dtype=F)
+        self.splash = np.zeros(MAX_E, dtype=F)
         self.tgt = np.full(MAX_E, -1, dtype=np.int32)
         self.fly = np.zeros(MAX_E, dtype=bool)
         self.tair = np.zeros(MAX_E, dtype=bool)
@@ -145,6 +146,7 @@ class Engine:
         self.rad[i] = F(stats.body)
         self.sight[i] = F(stats.sight)
         self.mass[i] = F(stats.mass)
+        self.splash[i] = F(stats.splash)
         self.tgt[i] = -1
         self.fly[i] = stats.flying
         self.tair[i] = stats.targets_air
@@ -415,7 +417,25 @@ class Engine:
             dy = self.y[j] - self.y[i]
             reach = self.rng_[i] + ATK_EPS
             if dx * dx + dy * dy <= reach * reach:
-                self.hp[j] = self.hp[j] - self.dmg[i]
+                if self.splash[i] > 0.0:
+                    # B1: area damage centered on the TARGET's position.
+                    # Victims: every legal enemy in the circle (air only if
+                    # the attacker targets air); towers take full damage
+                    # (crown factors are spell-only). Ascending k — the
+                    # accumulation order batch.py reproduces via np.nonzero.
+                    sx, sy = self.x[j], self.y[j]
+                    r2 = self.splash[i] * self.splash[i]
+                    for k in range(MAX_E):
+                        if not self.alive[k] or self.side[k] == self.side[i]:
+                            continue
+                        if self.fly[k] and not self.tair[i]:
+                            continue
+                        ddx = self.x[k] - sx
+                        ddy = self.y[k] - sy
+                        if ddx * ddx + ddy * ddy <= r2:
+                            self.hp[k] = self.hp[k] - self.dmg[i]
+                else:
+                    self.hp[j] = self.hp[j] - self.dmg[i]
                 self.cd[i] = self.hspd[i]
 
     # --- bookkeeping --------------------------------------------------------

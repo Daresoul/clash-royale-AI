@@ -26,8 +26,8 @@ F = np.float32
 
 # float column indices into e[NCOL, B, MAX_E]
 (X, Y, HP, MAXHP, DMG, HSPD, RNG, SPD, CD, DEP, RT, LIFE, RAD,
- SIG, MASS) = range(15)
-NCOL = 15
+ SIG, MASS, SPL) = range(16)
+NCOL = 16
 
 MAX_E = E.MAX_E
 NT = E.N_TOWERS
@@ -132,6 +132,7 @@ class BatchEngine:
         self.e[RAD, b, i] = F(stats.body)
         self.e[SIG, b, i] = F(stats.sight)
         self.e[MASS, b, i] = F(stats.mass)
+        self.e[SPL, b, i] = F(stats.splash)
         self.tgt[b, i] = -1
         self.fly[b, i] = stats.flying
         self.tair[b, i] = stats.targets_air
@@ -387,11 +388,30 @@ class BatchEngine:
         hit = can & (dxa * dxa + dya * dya <= reach * reach)
         if not hit.any():
             return
-        # scatter-add in ascending (b, i) order — the same accumulation order
-        # as engine.py's loop, which matters for float bit-exactness
-        b_idx, i_idx = np.nonzero(hit)
-        flat_tgt = b_idx * MAX_E + self.tgt[b_idx, i_idx]
-        np.add.at(self.e[HP].reshape(-1), flat_tgt,
+        # victim matrix V[b, i, k]: single-target attackers hit k == tgt_i;
+        # splashers (B1) hit every legal enemy within splash radius of the
+        # target's position. One scatter-add over np.nonzero(V), whose
+        # row-major (b, i, k) order IS engine.py's loop order (attackers
+        # ascending, victims ascending) — float bit-exactness depends on it.
+        hi = self._hi()
+        hitw = hit[:, :hi]
+        spl = self.e[SPL, :, :hi]
+        kidx = np.arange(hi)
+        V = self.tgt[:, :hi, None] == kidx[None, None, :]
+        splashers = hitw & (spl > 0.0)
+        if splashers.any():
+            tx = self._gather_target(x)[:, :hi]
+            ty = self._gather_target(y)[:, :hi]
+            ddx = x[:, None, :hi] - tx[:, :, None]      # [b, i, k] = k - tgt_i
+            ddy = y[:, None, :hi] - ty[:, :, None]
+            in_r = ddx * ddx + ddy * ddy <= (spl * spl)[:, :, None]
+            legal = (self.alive[:, None, :hi]
+                     & (self.side[:, None, :hi] != self.side[:, :hi, None])
+                     & (self.tair[:, :hi, None] | ~self.fly[:, None, :hi]))
+            V = np.where(splashers[:, :, None], in_r & legal, V)
+        V &= hitw[:, :, None]
+        b_idx, i_idx, k_idx = np.nonzero(V)
+        np.add.at(self.e[HP].reshape(-1), b_idx * MAX_E + k_idx,
                   -self.e[DMG, b_idx, i_idx])
         self.e[CD] = np.where(hit, self.e[HSPD], self.e[CD])
 
