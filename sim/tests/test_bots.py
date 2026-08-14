@@ -34,7 +34,7 @@ def test_scripted_bot_actually_plays_cards():
     # someone did something: a match between two scripted bots ends with
     # tower damage on at least one side
     hp = np.concatenate([eng.hp[:6][eng.alive[:6]], [0.0]])
-    assert eng.crowns != [0, 0] or hp.min() < 2534
+    assert eng.crowns != [0, 0] or hp.min() < 3052
 
 
 def test_scripted_vs_scripted_is_deterministic():

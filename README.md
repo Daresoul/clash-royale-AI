@@ -389,12 +389,12 @@ Planned but not yet written: the duel harness (§6.4), the rollout visualiser
 | `N_ACTIONS` | 577 | `1 + 4 * 9 * 16` (2305 at full resolution) |
 | `MAX_ENTITIES` / `MAX_E` | 64 | Slots 0–5 are towers and are never reused |
 | `RETARGET_PERIOD` | 0.3 s | Targeting is not recomputed every tick |
-| `SIGHT` | 5.5 tiles | Troop aggro radius floor |
+| Sight | per-card (5.5–9.5) | Aggro radius from game data (was a global 5.5 before A2) |
 | Arena | 18 x 32 tiles | River at y=16, bridges at x=3.5 and x=14.5 |
-| Towers | king 4008 HP, princess 2534 HP | Side 0 at y≈2.5/6.5, side 1 at y≈29.5/25.5 |
+| Towers | king 4824 HP, princess 3052 HP | Tournament level 11 (the old 4008/2534 were level-9 values). Side 0 at y≈2.5/6.5, side 1 at y≈29.5/25.5 |
 | Elixir | 2.8 s each, cap 10, start 5 | Double at t=120, triple in overtime |
 | Match | 180 s regular + 120 s overtime | Tied at expiry → lowest tower HP fraction loses |
-| `SPELL_TOWER_FACTOR` | 0.35 | Spells deal reduced damage to crown towers, like real CR |
+| Spell crown factor | per-spell (0.20–0.25) | `crown_factor` in cards.py; the old global 0.35 was wrong (Fireball/Zap 0.25, Arrows 0.20 after the June-2026 nerfs) |
 
 Reward shaping (in `env.py`): potential-based on crown differential
 (`W_CROWN=1.0`) plus tower-HP differential (`W_TOWER=0.5`), a small elixir-leak
@@ -629,9 +629,15 @@ order of concern:
    (§6.2): the policy never learns Zap-timing defense, a real skill it needs on
    the live client. Per-entity status timers; a day or two to add.
 4. **No spawner or charge mechanics.** A couple of days.
-5. **Card stats are approximate level-11 values** from community wikis, not
-   verified current. Supercell rebalances often. **Breakpoint-critical — see
-   §3.11.** Verify before any run we keep.
+5. ~~Card stats are approximate level-11 values.~~ **VERIFIED 2026-08-15
+   (A2+A4)**: cards.py regenerated from the game-data dumps and spot-checked
+   against current wiki tables + balance history through Aug 2026
+   (`sim/data/SPOTCHECK.md`, pinned by `tests/test_cards_verified.py`).
+   Towers now tournament level 11 (4824/3052). Remaining stat caveats:
+   Cannon damage 201 is derived (wiki table was stale), and attack
+   ranges/body radii stay v1-pragmatic until B8 converts both to
+   edge-based semantics together. Domain randomisation (§3.11) still
+   applies at training time.
 6. **No observation delay modelling.** See §7.1. Must precede any run we keep
    (§3.12).
 
@@ -987,6 +993,20 @@ apply to the planned exam rooms — all verified current:
 
 ## 13. Document history
 
+- **2026-08-15 (later)** — Data campaign A1+A2 shipped. carddata loader
+  complete (aliases, projectile-resolved damage, buildings, projectile-
+  spells, per-spell crown factors, floor-scaling matching the game).
+  cards.py regenerated at L11 and spot-checked against Aug-2026 live values
+  (sim/data/SPOTCHECK.md): towers to tournament L11 (4824/3052 — the old
+  values were level-9), Goblins count 4, ~20 balance changes applied
+  (Minions rework, Mini PEKKA 1433/755, Giant 3968, June-2026 spell crown
+  nerfs: Fireball/Zap 0.25, Arrows 0.20). Engine mechanics: per-card sight
+  ranges (Hog 9.5, Musketeer 6.0), real per-card mass in collision
+  (replaces the max-HP proxy), per-spell crown factors (global 0.35
+  removed). Both engines, agreement 1500/1500 bit-exact, 102 tests green.
+  Ranges + body radii deliberately stay v1-pragmatic until B8 (the dumps'
+  values are edge-based; adopting them under center-based semantics makes
+  melee unreachable). Next: B0.5 sticky lock-on targeting.
 - **2026-08-14 (night)** — Critical bug found and fixed: southbound ground
   units froze at y=16.0 mid-bridge (side-1 offense silently disabled — see
   §5's symmetry section). Found via league-run anomalies (identical nets

@@ -106,6 +106,6 @@ def test_noop_match_is_a_full_hp_draw_at_300s():
 def test_towers_have_documented_hp():
     eng = make_engine()
     # slots 0-5 are towers and are never reused: k0, pL0, pR0, k1, pL1, pR1
-    assert eng.hp[0] == 4008 and eng.hp[3] == 4008
+    assert eng.hp[0] == 4824 and eng.hp[3] == 4824
     for i in (1, 2, 4, 5):
-        assert eng.hp[i] == 2534
+        assert eng.hp[i] == 3052

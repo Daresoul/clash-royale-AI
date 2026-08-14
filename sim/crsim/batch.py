@@ -25,8 +25,9 @@ from .cards import SPELL
 F = np.float32
 
 # float column indices into e[NCOL, B, MAX_E]
-X, Y, HP, MAXHP, DMG, HSPD, RNG, SPD, CD, DEP, RT, LIFE, RAD = range(13)
-NCOL = 13
+(X, Y, HP, MAXHP, DMG, HSPD, RNG, SPD, CD, DEP, RT, LIFE, RAD,
+ SIG, MASS) = range(15)
+NCOL = 15
 
 MAX_E = E.MAX_E
 NT = E.N_TOWERS
@@ -129,6 +130,8 @@ class BatchEngine:
         self.e[RT, b, i] = F(0.0)
         self.e[LIFE, b, i] = F(stats.lifetime)
         self.e[RAD, b, i] = F(stats.body)
+        self.e[SIG, b, i] = F(stats.sight)
+        self.e[MASS, b, i] = F(stats.mass)
         self.tgt[b, i] = -1
         self.fly[b, i] = stats.flying
         self.tair[b, i] = stats.targets_air
@@ -190,7 +193,7 @@ class BatchEngine:
         dy = self.e[Y, b] - ey
         hit = self.alive[b] & (self.side[b] != s) & (dx * dx + dy * dy <= r2)
         dmg = np.full(MAX_E, F(card.dmg), dtype=F)
-        dmg[:NT] = F(card.dmg) * E.SPELL_TOWER_FACTOR
+        dmg[:NT] = F(card.dmg) * F(card.crown_factor)
         self.e[HP, b] = np.where(hit, self.e[HP, b] - dmg, self.e[HP, b])
 
     # --- tick -----------------------------------------------------------
@@ -266,7 +269,8 @@ class BatchEngine:
 
         reach = self.e[RNG, :, :hi] + E.ATK_EPS
         r_building = np.where(best_d2 <= reach * reach, best, -1)
-        r_troop = np.where(best_d2 <= E.SIGHT * E.SIGHT, best, best_b)
+        sight = self.e[SIG, :, :hi]
+        r_troop = np.where(best_d2 <= sight * sight, best, best_b)
         return np.where(self.e[SPD, :, :hi] == 0.0, r_building,
                         np.where(self.bonly[:, :hi], best, r_troop))
 
@@ -323,7 +327,7 @@ class BatchEngine:
         hi = self._hi()
         s = sel_full[:, :hi]
         x, y = self.e[X, :, :hi], self.e[Y, :, :hi]
-        rad, mass = self.e[RAD, :, :hi], self.e[MAXHP, :, :hi]
+        rad, mass = self.e[RAD, :, :hi], self.e[MASS, :, :hi]
         dx = x[:, None, :] - x[:, :, None]      # [b, i, j] = x_j - x_i
         dy = y[:, None, :] - y[:, :, None]
         d = np.sqrt(dx * dx + dy * dy)

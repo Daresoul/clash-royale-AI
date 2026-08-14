@@ -32,10 +32,9 @@ GRID_H = 16
 
 # --- mechanics --------------------------------------------------------------
 RETARGET_PERIOD = F(0.3)
-SIGHT = F(5.5)
 ATK_EPS = F(0.05)
-SPELL_TOWER_FACTOR = F(0.35)
 COLLIDE_RELAX = F(0.8)  # fraction of overlap resolved per tick (soft push)
+# sight ranges and spell crown-tower factors are per-card (cards.py) since A2
 
 ELIXIR_START = 5.0
 ELIXIR_CAP = F(10.0)
@@ -84,6 +83,8 @@ class Engine:
         self.rt = np.zeros(MAX_E, dtype=F)
         self.life = np.zeros(MAX_E, dtype=F)
         self.rad = np.zeros(MAX_E, dtype=F)
+        self.sight = np.zeros(MAX_E, dtype=F)
+        self.mass = np.zeros(MAX_E, dtype=F)
         self.tgt = np.full(MAX_E, -1, dtype=np.int32)
         self.fly = np.zeros(MAX_E, dtype=bool)
         self.tair = np.zeros(MAX_E, dtype=bool)
@@ -142,6 +143,8 @@ class Engine:
         self.rt[i] = F(0.0)
         self.life[i] = F(stats.lifetime)
         self.rad[i] = F(stats.body)
+        self.sight[i] = F(stats.sight)
+        self.mass[i] = F(stats.mass)
         self.tgt[i] = -1
         self.fly[i] = stats.flying
         self.tair[i] = stats.targets_air
@@ -210,7 +213,7 @@ class Engine:
             if dx * dx + dy * dy <= r2:
                 dmg = F(card.dmg)
                 if i < N_TOWERS:
-                    dmg = dmg * SPELL_TOWER_FACTOR
+                    dmg = dmg * F(card.crown_factor)
                 self.hp[i] = self.hp[i] - dmg
 
     # --- tick ---------------------------------------------------------------
@@ -254,7 +257,8 @@ class Engine:
     def _select_target(self, i):
         """Nearest valid enemy; entity index is the tie-break (README §5).
 
-        Troops aggro the nearest candidate within SIGHT, else march to the
+        Troops aggro the nearest candidate within their own sight range,
+        else march to the
         nearest enemy building. Building-only troops consider buildings alone.
         Buildings (towers, cannon) only take targets inside their own range."""
         best, best_d2 = -1, F(np.inf)
@@ -278,7 +282,7 @@ class Engine:
             return best if best >= 0 and best_d2 <= reach * reach else -1
         if self.bonly[i]:
             return best
-        if best >= 0 and best_d2 <= SIGHT * SIGHT:
+        if best >= 0 and best_d2 <= self.sight[i] * self.sight[i]:
             return best
         return best_b
 
@@ -329,7 +333,7 @@ class Engine:
     def _collision(self):
         """Soft radial separation among living ground troops (v1: buildings,
         towers and flyers have no bodies yet). Heavier units displace less
-        (mass = max HP). Jacobi: all displacements computed from the
+        (real per-card mass since A2). Jacobi: all displacements computed from the
         post-movement snapshot, then applied together. All accumulation uses
         np.sum over full-length masked vectors so that batch.py — which sums
         windowed vectors whose extra entries are exactly 0.0 — is bit-exact
@@ -339,7 +343,7 @@ class Engine:
         if sel.sum() < 2:
             return
         x, y, rad = self.x, self.y, self.rad
-        mass = self.max_hp
+        mass = self.mass
         dx = x[None, :] - x[:, None]          # [i, j] = x_j - x_i
         dy = y[None, :] - y[:, None]
         d2 = dx * dx + dy * dy

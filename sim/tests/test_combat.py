@@ -147,7 +147,7 @@ def test_spell_damage_to_towers_is_reduced():
         eng.elixir[0] = 10.0
     assert eng.hand[0][0] == FIREBALL
     assert eng.play(0, 0, 14.5, 25.5)  # onto s1 right princess tower
-    expected = np.float32(2534) - np.float32(689) * np.float32(0.35)
+    expected = np.float32(3052) - np.float32(688) * np.float32(0.25)
     assert abs(eng.hp[5] - expected) < 0.5
 
 
