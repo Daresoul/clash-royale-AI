@@ -502,6 +502,14 @@ fireballs won HP tie-breaks at timeout. An earlier 20-match check had passed
 must land in bots.py and batch_bots.py together (statistical equivalence
 depends on the ports staying identical).
 
+**ScriptedBot v2** (2026-08-14): seeded randomness so a policy cannot exploit
+a fully deterministic teacher — placement jitter (±1 tile), 20% lane
+switches, attack threshold drawn per decision from [7.0, 9.5], 70%
+probabilistic spell chip — plus air-aware defense (cheapest targets-air
+troop vs flyers, no building vs air) and a cheap support card behind the win
+condition. Measurably stronger (kills RandomBot in 182s vs v1's 198s).
+Deterministic given (seed, opponent), so all tests stay reproducible.
+
 **Action mask coverage** (verified empirically, re-verified on the rebuild):
 
 ```
@@ -941,6 +949,18 @@ Nothing else is required for the simulator half.
 
 ## 13. Document history
 
+- **2026-08-14** — First trained agent (training side): PPO vs ScriptedBot
+  reached 92% win rate in 1,000 iterations on the M1. The learned strategy
+  is a pure spell-cycle (chip towers with Fireball/Zap, cycle cheap cards,
+  win the HP tie-break at 300s — the same plan v1 ScriptedBot used). It
+  transfers: 30/32 vs the new ScriptedBot v2, every match a 0-0 tie-break.
+  Consequences for the sim/curriculum: (a) ScriptedBot upgraded to v2
+  (randomized, air-aware, supported pushes — see §4.3) so fixed patterns
+  can't be exploited verbatim; (b) the chip-only local optimum is exactly
+  what league self-play (§8) exists to break — an opponent that also chips
+  forces real tower kills; (c) if chip-stalling persists in the league,
+  candidate levers: tie-break reward shaping or spell tower-damage factor
+  (mechanics change — both engines + agreement test).
 - **2026-08-11** — Training-facing sim infra completed: per-match clocks +
   in-place `reset_match` in the batched engine, and `batch_env.py`
   (vectorised obs/masks/rewards, perspective flip, auto-reset), validated
