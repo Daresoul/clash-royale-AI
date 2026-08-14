@@ -965,6 +965,22 @@ Nothing else is required for the simulator half.
 
 ---
 
+## 12.5 Evaluation venues on the real client (verified 2026-08-14)
+
+The ladder-economy concern (card levels beat skill on Trophy Road) does not
+apply to the planned exam rooms — all verified current:
+- **Classic / Grand Challenges**: permanent, queueable anytime, ALL cards and
+  towers fixed at **level 11 (tournament standard — matches the sim's stat
+  table)**, real human opponents, 10 / 100 gems per run. Metric of record:
+  average wins per Classic run (12-win format).
+- **Friendly battles / private tournaments**: free, tournament rules,
+  arranged opponents — the venue for agent-vs-us and checkpoint testing.
+- **Ranked** (ex-Path of Legends, renamed 2025): free always-on ladder,
+  level-NORMALIZED (everyone at the cap — level 16 since May 2026). A second
+  skill-pure venue; would need a level-16 stat table in cards.py.
+- Tournament standard has been level 11 since Oct 2021 (was 9); the stat
+  verification task (§11) targets level-11 values for the 16-card pool.
+
 ## 13. Document history
 
 - **2026-08-14 (night)** — Critical bug found and fixed: southbound ground
