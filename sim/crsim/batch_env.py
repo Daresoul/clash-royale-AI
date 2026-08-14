@@ -184,7 +184,10 @@ class BatchCREnv:
         r0 = r0 + np.where(newly_done, bonus, 0.0)
         r1 = r1 - np.where(newly_done, bonus, 0.0)
         done = eng.done.copy()
-        info = {"winner": eng.winner.copy(), "duration": eng.duration.copy()}
+        # crowns snapshot BEFORE auto-reset — where done, these are the
+        # finished match's final crowns (the trainer's offense metric)
+        info = {"winner": eng.winner.copy(), "duration": eng.duration.copy(),
+                "crowns": eng.crowns.copy()}
         if self.auto_reset and done.any():
             for b in np.nonzero(done)[0]:
                 eng.reset_match(b)

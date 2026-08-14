@@ -76,6 +76,9 @@ def test_auto_reset_swaps_in_a_fresh_match():
     assert done[0] and not done[1]
     assert r0[0] > 3.0  # terminal reward from the finished episode
     assert info["winner"][0] == 0
+    # final crowns must be reported before auto-reset wipes them
+    assert info["crowns"].shape == (2, 2)
+    assert info["crowns"][0, 0] == 3  # king kill = 3 crowns for side 0
     # slot 0 now holds a fresh match; returned obs are the new episode's first
     assert not benv.eng.done[0]
     assert benv.eng.tick_counts[0] == 0
