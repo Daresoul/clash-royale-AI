@@ -588,6 +588,24 @@ run because of it. This list is why.)
   tie-break for `argmin` in targeting — a different slot policy produces a
   different (still valid, but non-comparable) game.
 
+### Bugs the agreement test CANNOT catch — the symmetry invariant
+
+The agreement test validates the engines against *each other*; a bug both
+share is invisible to it. Discovered the hard way (2026-08-14): **southbound
+ground units froze forever at exactly y=16.0 mid-bridge** — the crossing
+waypoint aimed at the river line itself, and the `y < 16` side-classifier
+put a unit at 16.0 on the north side, so side-1 units "still needed to
+cross" from their own position. Net effect: **all side-1 ground offense was
+silently disabled**, in both engines, through every training run — it
+surfaced only when identical policies played each other 32-0 by seat.
+Fix: the bridge waypoint aims half a tile INTO the destination side.
+
+`tests/test_symmetry.py` now enforces the invariant class: identical
+observations from the symmetric start, mirror-exact action roundtrips, and
+statistically side-balanced random play. **Any mechanics change must keep
+these green alongside the agreement test** — one-directional unit tests are
+not enough; every directional mechanic needs its mirror exercised.
+
 ---
 
 ## 6. Sim fidelity: gaps, transfer criteria, and how fidelity is measured
@@ -949,6 +967,16 @@ Nothing else is required for the simulator half.
 
 ## 13. Document history
 
+- **2026-08-14 (night)** — Critical bug found and fixed: southbound ground
+  units froze at y=16.0 mid-bridge (side-1 offense silently disabled — see
+  §5's symmetry section). Found via league-run anomalies (identical nets
+  going 32-0 by seat), isolated with a probe battery (obs symmetric ✓,
+  action roundtrip ✓, random-vs-random 54-7 ✗, troops-only 57-0 with
+  side-0 towers untouched ✗). Fixed in both engines; symmetry regression
+  tests added (67+3 tests green, agreement still 1500/1500). Consequence:
+  all models trained before the fix learned against opponents whose armies
+  could not cross the river — stage-1 and first-league results are
+  polluted; retraining from scratch required (cheap: ~3h per stage-1 run).
 - **2026-08-14** — First trained agent (training side): PPO vs ScriptedBot
   reached 92% win rate in 1,000 iterations on the M1. The learned strategy
   is a pure spell-cycle (chip towers with Fireball/Zap, cycle cheap cards,
