@@ -615,9 +615,13 @@ not enough; every directional mechanic needs its mirror exercised.
 These are deliberate and documented in `batch.py`'s module docstring, in rough
 order of concern:
 
-1. **No unit pushing / collision.** Real tanks screen the units behind them.
-   Biggest gap — and now scheduled *before* training, not deferred, because it
-   is exploitable (§3.9, §6.2).
+1. ~~No unit pushing / collision.~~ **Collision v1 SHIPPED 2026-08-15**:
+   mass-weighted soft radial separation among ground troops (per-card `body`
+   radii in cards.py, mass = max HP, river guard, deterministic stacked-pair
+   tie-break, bit-exact across engines via IEEE zero-padded sums). Cost: 36%
+   of batched throughput (37.6 -> 24.0 match/s @ B=64) — as priced.
+   Remaining in v2: bodies for buildings/towers + edge-based attack ranges
+   (they arrive together — center-based ranges break if towers get bodies).
 2. **Waypoint pathing, not grid pathing.** Ground units route to the nearest
    bridge if they need to cross, then go straight to target. They will not path
    around buildings. (~a week to fix properly; the most annoying remaining item.)
