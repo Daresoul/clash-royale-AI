@@ -6,8 +6,10 @@ through play_single per match."""
 import numpy as np
 
 from . import batch, cards, engine as E
-from .bots import (ACTION_EVERY_TICKS, BRIDGE_ATTACK_Y, DEFENSE_BUILDING_SPOT,
-                   _mirror_y)
+from .bots import (ACTION_EVERY_TICKS, ATTACK_MAX, ATTACK_MIN,
+                   BRIDGE_ATTACK_Y, CHIP_ELIXIR, CHIP_PROB,
+                   DEFENSE_BUILDING_SPOT, JITTER, LANE_SWITCH_PROB,
+                   SUPPORT_Y, _mirror_y)
 from .cards import BUILDING, SPELL, TROOP
 
 
@@ -38,14 +40,18 @@ class BatchRandomBot:
 
 
 class BatchScriptedBot:
-    """Port of bots.ScriptedBot; same decisions, batch state access."""
+    """Port of bots.ScriptedBot v2; same decisions, batch state access."""
 
-    def __init__(self, side):
+    def __init__(self, side, seed=0):
         self.side = side
+        self.rng = np.random.default_rng(seed)
+        self._last_bx = None  # (B,) lazily sized on first call
 
     def maybe_play(self, benv):
         if benv.tick_count % ACTION_EVERY_TICKS:
             return
+        if self._last_bx is None:
+            self._last_bx = np.full(benv.B, float(E.BRIDGES[0]))
         s = self.side
         y = benv.e[batch.Y]
         units = benv.alive & (benv.side != s) & ~benv.bldg
@@ -62,10 +68,63 @@ class BatchScriptedBot:
         s = self.side
         if threat >= 0 and self._defend(benv, b, threat):
             return
-        if benv.elixir[s, b] >= 6.0 and self._chip_spell(benv, b):
+        if benv.elixir[s, b] >= CHIP_ELIXIR and self.rng.random() < CHIP_PROB \
+                and self._chip_spell(benv, b):
             return
-        if benv.elixir[s, b] >= 8.0:
-            self._attack(benv, b)
+        if benv.elixir[s, b] >= ATTACK_MIN \
+                and benv.elixir[s, b] >= self.rng.uniform(ATTACK_MIN, ATTACK_MAX):
+            if self._attack(benv, b) and benv.elixir[s, b] >= 2.0:
+                sx, sy = self._jitter(float(self._last_bx[b]),
+                                      _mirror_y(s, SUPPORT_Y))
+                self._play_cheapest_troop(benv, b, sx, sy)
+
+    # --- helpers ------------------------------------------------------------
+
+    def _jitter(self, x, y):
+        jx, jy = self.rng.uniform(-JITTER, JITTER, 2)
+        x = min(max(x + jx, 0.5), E.ARENA_W - 0.5)
+        y = y + jy
+        if self.side == 0:
+            y = min(max(y, 0.5), E.RIVER_Y - 0.5)
+        else:
+            y = min(max(y, E.RIVER_Y + 0.5), E.ARENA_H - 0.5)
+        return x, y
+
+    def _has_own_building(self, benv, b):
+        s = self.side
+        return bool(np.any(
+            benv.alive[b, E.N_TOWERS:]
+            & (benv.side[b, E.N_TOWERS:] == s)
+            & benv.bldg[b, E.N_TOWERS:]))
+
+    def _defend(self, benv, b, threat):
+        s = self.side
+        threat_flies = bool(benv.fly[b, threat])
+        if not threat_flies and not self._has_own_building(benv, b):
+            for slot in range(4):
+                card = cards.CARDS[int(benv.cycles[s, b, slot])]
+                if card.ctype == BUILDING and benv.elixir[s, b] >= card.cost:
+                    bx, by = self._jitter(DEFENSE_BUILDING_SPOT[0],
+                                          _mirror_y(s, DEFENSE_BUILDING_SPOT[1]))
+                    return benv.play_single(b, s, slot, bx, by)
+        x = min(max(float(benv.e[batch.X, b, threat]), 1.0), E.ARENA_W - 1.0)
+        yv = float(benv.e[batch.Y, b, threat]) + (-2.0 if s == 0 else 2.0)
+        x, yv = self._jitter(x, yv)
+        if threat_flies and self._play_air_capable(benv, b, x, yv):
+            return True
+        return self._play_cheapest_troop(benv, b, x, yv)
+
+    def _play_air_capable(self, benv, b, x, y):
+        s = self.side
+        best_slot, best_cost = -1, 99
+        for slot in range(4):
+            card = cards.CARDS[int(benv.cycles[s, b, slot])]
+            if card.ctype == TROOP and card.targets_air \
+                    and card.cost < best_cost and benv.elixir[s, b] >= card.cost:
+                best_slot, best_cost = slot, card.cost
+        if best_slot < 0:
+            return False
+        return benv.play_single(b, s, best_slot, x, y)
 
     def _chip_spell(self, benv, b):
         s = self.side
@@ -84,26 +143,10 @@ class BatchScriptedBot:
                 best, best_hp = i, benv.e[batch.HP, b, i]
         return float(benv.e[batch.X, b, best]), float(benv.e[batch.Y, b, best])
 
-    def _defend(self, benv, b, threat):
-        s = self.side
-        has_own_building = bool(np.any(
-            benv.alive[b, E.N_TOWERS:]
-            & (benv.side[b, E.N_TOWERS:] == s)
-            & benv.bldg[b, E.N_TOWERS:]))
-        if not has_own_building:
-            for slot in range(4):
-                card = cards.CARDS[int(benv.cycles[s, b, slot])]
-                if card.ctype == BUILDING and benv.elixir[s, b] >= card.cost:
-                    bx, by = DEFENSE_BUILDING_SPOT
-                    return benv.play_single(b, s, slot, bx, _mirror_y(s, by))
-        x = min(max(float(benv.e[batch.X, b, threat]), 1.0), E.ARENA_W - 1.0)
-        yv = float(benv.e[batch.Y, b, threat]) + (-2.0 if s == 0 else 2.0)
-        yv = min(max(yv, 1.0), E.ARENA_H - 1.0)
-        return self._play_cheapest_troop(benv, b, x, yv)
-
     def _attack(self, benv, b):
         s = self.side
-        x, y = self._bridge_point(benv, b)
+        bx, by = self._bridge_point(benv, b)
+        x, y = self._jitter(bx, by)
         for slot in range(4):
             card = cards.CARDS[int(benv.cycles[s, b, slot])]
             if card.building_only and benv.elixir[s, b] >= card.cost:
@@ -112,11 +155,15 @@ class BatchScriptedBot:
 
     def _bridge_point(self, benv, b):
         s = self.side
-        left, right = (4, 5) if s == 0 else (1, 2)
-        hp_l = benv.e[batch.HP, b, left] if benv.alive[b, left] else -1.0
-        hp_r = benv.e[batch.HP, b, right] if benv.alive[b, right] else -1.0
-        bx = E.BRIDGES[0] if hp_l <= hp_r else E.BRIDGES[1]
-        return float(bx), _mirror_y(s, BRIDGE_ATTACK_Y)
+        if self.rng.random() < LANE_SWITCH_PROB:
+            bx = float(self.rng.choice(E.BRIDGES))
+        else:
+            left, right = (4, 5) if s == 0 else (1, 2)
+            hp_l = benv.e[batch.HP, b, left] if benv.alive[b, left] else -1.0
+            hp_r = benv.e[batch.HP, b, right] if benv.alive[b, right] else -1.0
+            bx = float(E.BRIDGES[0] if hp_l <= hp_r else E.BRIDGES[1])
+        self._last_bx[b] = bx
+        return bx, _mirror_y(s, BRIDGE_ATTACK_Y)
 
     def _play_cheapest_troop(self, benv, b, x, y):
         s = self.side
