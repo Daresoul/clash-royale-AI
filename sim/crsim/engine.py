@@ -286,13 +286,43 @@ class Engine:
             return best
         return best_b
 
+    def _lock_holds(self, i):
+        """B0.5 sticky targeting: does i's current lock survive this scan?
+
+        Locks break only when the target dies or stops being a legal
+        target (side/air/building legality re-checked so a reused entity
+        slot cannot be attacked illegally). Two deliberate exceptions:
+        defensive buildings (spd 0) drop targets that left their range,
+        and a moving troop whose target is the FALLBACK building (nothing
+        was in sight) keeps scanning — that march is not a lock, so troops
+        entering sight are still acquired. Never break a lock for mere
+        distance: that is what makes kiting and tank-screening real."""
+        j = self.tgt[i]
+        if j < 0 or not self.alive[j]:
+            return False
+        if self.side[j] == self.side[i]:
+            return False
+        if self.fly[j] and not self.tair[i]:
+            return False
+        if self.bonly[i] and not self.bldg[j]:
+            return False
+        if self.spd[i] == 0.0:
+            dx = self.x[j] - self.x[i]
+            dy = self.y[j] - self.y[i]
+            reach = self.rng_[i] + ATK_EPS
+            return dx * dx + dy * dy <= reach * reach
+        if self.bldg[j] and not self.bonly[i]:
+            return False
+        return True
+
     def _retarget(self):
         for i in range(MAX_E):
             if not self.alive[i] or self.dep[i] > 0.0:
                 continue
             self.rt[i] = self.rt[i] - DT
             if self.rt[i] <= 0.0:
-                self.tgt[i] = self._select_target(i)
+                if not self._lock_holds(i):
+                    self.tgt[i] = self._select_target(i)
                 self.rt[i] = RETARGET_PERIOD
 
     def _movement(self):

@@ -274,14 +274,33 @@ class BatchEngine:
         return np.where(self.e[SPD, :, :hi] == 0.0, r_building,
                         np.where(self.bonly[:, :hi], best, r_troop))
 
+    def _lock_holds(self):
+        """Vectorised twin of engine.Engine._lock_holds (B0.5). (B, MAX_E)."""
+        t_ok = self.tgt >= 0
+        t_alive = self._gather_target(self.alive) & t_ok
+        t_side = self._gather_target(self.side)
+        t_fly = self._gather_target(self.fly)
+        t_bldg = self._gather_target(self.bldg)
+        legal = (t_alive & (t_side != self.side)
+                 & (self.tair | ~t_fly)
+                 & (~self.bonly | t_bldg))
+        dx = self._gather_target(self.e[X]) - self.e[X]
+        dy = self._gather_target(self.e[Y]) - self.e[Y]
+        reach = self.e[RNG] + E.ATK_EPS
+        in_range = dx * dx + dy * dy <= reach * reach
+        hold = np.where(self.e[SPD] == 0.0, in_range,
+                        ~(t_bldg & ~self.bonly))
+        return legal & hold
+
     def _retarget(self, active_e):
         self.e[RT] = np.where(active_e, self.e[RT] - E.DT, self.e[RT])
         need = active_e & (self.e[RT] <= 0.0)
         if need.any():
+            scan = need & ~self._lock_holds()
             hi = self._hi()
             tgt_new = np.full_like(self.tgt, -1)
             tgt_new[:, :hi] = self._select_targets(hi)
-            self.tgt = np.where(need, tgt_new, self.tgt)
+            self.tgt = np.where(scan, tgt_new, self.tgt)
             self.e[RT] = np.where(need, E.RETARGET_PERIOD, self.e[RT])
 
     def _gather_target(self, arr):

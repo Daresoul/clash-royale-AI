@@ -388,7 +388,7 @@ Planned but not yet written: the duel harness (§6.4), the rollout visualiser
 | `N_SCALAR` | 94 | elixir, rates, time, 4 hand one-hots, next card, 6 tower HP, crowns, overtime flag |
 | `N_ACTIONS` | 577 | `1 + 4 * 9 * 16` (2305 at full resolution) |
 | `MAX_ENTITIES` / `MAX_E` | 64 | Slots 0–5 are towers and are never reused |
-| `RETARGET_PERIOD` | 0.3 s | Targeting is not recomputed every tick |
+| `RETARGET_PERIOD` | 0.3 s | Scan cadence only. Since B0.5 targeting is STICKY: locks break on target death/invalidity, not distance; defensive buildings also drop out-of-range targets; the fallback building march keeps scanning |
 | Sight | per-card (5.5–9.5) | Aggro radius from game data (was a global 5.5 before A2) |
 | Arena | 18 x 32 tiles | River at y=16, bridges at x=3.5 and x=14.5 |
 | Towers | king 4824 HP, princess 3052 HP | Tournament level 11 (the old 4008/2534 were level-9 values). Side 0 at y≈2.5/6.5, side 1 at y≈29.5/25.5 |
@@ -1006,7 +1006,13 @@ apply to the planned exam rooms — all verified current:
   removed). Both engines, agreement 1500/1500 bit-exact, 102 tests green.
   Ranges + body radii deliberately stay v1-pragmatic until B8 (the dumps'
   values are edge-based; adopting them under center-based semantics makes
-  melee unreachable). Next: B0.5 sticky lock-on targeting.
+  melee unreachable). SAME DAY: B0.5 sticky lock-on targeting shipped —
+  troops keep their acquired target until death/invalidity (never switch
+  to merely-nearer enemies), defensive buildings drop out-of-range locks,
+  fallback building march still scans. This is what makes kiting,
+  tank-screening and building pulls mechanically real; tile-exact pull
+  placements get validated with B8's edge-based ranges. 109 tests green,
+  agreement 1500/1500. Next: B1 splash damage.
 - **2026-08-14 (night)** — Critical bug found and fixed: southbound ground
   units froze at y=16.0 mid-bridge (side-1 offense silently disabled — see
   §5's symmetry section). Found via league-run anomalies (identical nets
