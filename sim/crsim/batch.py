@@ -10,8 +10,11 @@ in-place scatter-add (np.add.at on a reshaped view) to work without copying
 simultaneous (Jacobi) movement, damage accumulated in ascending entity-index
 order, lowest-free-non-tower slot allocation, argmin first-index tie-breaks.
 
-Known fidelity gaps (README §6, deliberate): no collision/pushing, waypoint
-pathing only, no stun/slow/knockback, no spawner or charge mechanics.
+Known fidelity gaps (README §6, deliberate): waypoint pathing only (no
+routing around buildings; body-blocking emerges from collision), no
+stun/slow/knockback yet, no spawner or charge mechanics. Collision v1:
+troop-troop soft separation, mass-weighted; buildings/towers get bodies
+when edge-based ranges land.
 """
 
 import numpy as np
@@ -22,8 +25,8 @@ from .cards import SPELL
 F = np.float32
 
 # float column indices into e[NCOL, B, MAX_E]
-X, Y, HP, MAXHP, DMG, HSPD, RNG, SPD, CD, DEP, RT, LIFE = range(12)
-NCOL = 12
+X, Y, HP, MAXHP, DMG, HSPD, RNG, SPD, CD, DEP, RT, LIFE, RAD = range(13)
+NCOL = 13
 
 MAX_E = E.MAX_E
 NT = E.N_TOWERS
@@ -125,6 +128,7 @@ class BatchEngine:
         self.e[DEP, b, i] = F(stats.deploy_time)
         self.e[RT, b, i] = F(0.0)
         self.e[LIFE, b, i] = F(stats.lifetime)
+        self.e[RAD, b, i] = F(stats.body)
         self.tgt[b, i] = -1
         self.fly[b, i] = stats.flying
         self.tair[b, i] = stats.targets_air
@@ -211,6 +215,7 @@ class BatchEngine:
         active_e = al & (self.e[DEP] <= 0.0)  # post-decrement, like engine.py
         self._retarget(active_e)
         self._movement(active_e)
+        self._collision(al)
         self._attacks(active_e)
         self._deaths(act)
         self._end_check(act)
@@ -306,6 +311,43 @@ class BatchEngine:
         d_safe = np.where(d > F(1e-6), d, F(1.0))
         self.e[X] = np.where(ok, x + dxm / d_safe * step, x)
         self.e[Y] = np.where(ok, y + dym / d_safe * step, y)
+
+
+    def _collision(self, al):
+        """Vectorised twin of engine.Engine._collision. Windowing to hi is
+        exact: excluded slots contribute IEEE zeros to the np.sum, which
+        never perturb partial sums, so both engines stay bit-identical."""
+        sel_full = al & ~self.fly & ~self.bldg & (self.e[RAD] > 0.0)
+        if not sel_full.any():
+            return
+        hi = self._hi()
+        s = sel_full[:, :hi]
+        x, y = self.e[X, :, :hi], self.e[Y, :, :hi]
+        rad, mass = self.e[RAD, :, :hi], self.e[MAXHP, :, :hi]
+        dx = x[:, None, :] - x[:, :, None]      # [b, i, j] = x_j - x_i
+        dy = y[:, None, :] - y[:, :, None]
+        d = np.sqrt(dx * dx + dy * dy)
+        overlap = (rad[:, :, None] + rad[:, None, :]) - d
+        valid = s[:, :, None] & s[:, None, :] & (overlap > 0.0)
+        valid &= ~np.eye(hi, dtype=bool)[None]
+        denom = np.maximum(mass[:, :, None] + mass[:, None, :], F(1.0))
+        share = mass[:, None, :] / denom        # j's mass share -> i's movement
+        d_safe = np.where(d > F(1e-6), d, F(1.0))
+        idx = np.arange(hi, dtype=F)
+        tie = np.sign(idx[:, None] - idx[None, :]).astype(F)
+        dir_x = np.where(d > F(1e-6), -dx / d_safe, tie[None])
+        dir_y = np.where(d > F(1e-6), -dy / d_safe, F(0.0))
+        push = np.where(valid, overlap * share * E.COLLIDE_RELAX, F(0.0))
+        disp_x = np.sum(dir_x * push, axis=2)
+        disp_y = np.sum(dir_y * push, axis=2)
+        moved = valid.any(axis=2)
+        nx = np.clip(x + disp_x, F(0.25), F(E.ARENA_W - 0.25))
+        ny = y + disp_y
+        south = y < F(E.RIVER_Y)
+        ny = np.where(south, np.minimum(ny, F(E.RIVER_Y - 0.05)),
+                      np.maximum(ny, F(E.RIVER_Y + 0.05)))
+        self.e[X, :, :hi] = np.where(moved, nx, x)
+        self.e[Y, :, :hi] = np.where(moved, ny, y)
 
     def _attacks(self, active_e):
         t_alive = self._gather_target(self.alive) & (self.tgt >= 0)

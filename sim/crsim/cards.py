@@ -29,33 +29,34 @@ class Card:
     radius: float = 0.0      # spells only
     lifetime: float = 0.0    # buildings only
     deploy_time: float = 1.0
+    body: float = 0.0        # collision radius, tiles (0 = no body)
 
 
 _POOL = [
-    Card(0, "Knight", 3, TROOP, hp=1766, dmg=202, hitspeed=1.2, range=1.2, speed=1.0),
+    Card(0, "Knight", 3, TROOP, hp=1766, dmg=202, hitspeed=1.2, range=1.2, speed=1.0, body=0.5),
     Card(1, "Archers", 3, TROOP, hp=304, dmg=107, hitspeed=0.9, range=5.0, speed=1.0,
-         count=2, targets_air=True),
+         count=2, targets_air=True, body=0.4),
     Card(2, "Goblins", 2, TROOP, hp=202, dmg=169, hitspeed=1.1, range=1.0, speed=1.5,
-         count=3),
+         count=3, body=0.35),
     Card(3, "Skeletons", 1, TROOP, hp=81, dmg=81, hitspeed=1.0, range=1.0, speed=1.5,
-         count=3),
-    Card(4, "Ice Spirit", 1, TROOP, hp=230, dmg=110, hitspeed=2.5, range=1.0, speed=1.5),
+         count=3, body=0.3),
+    Card(4, "Ice Spirit", 1, TROOP, hp=230, dmg=110, hitspeed=2.5, range=1.0, speed=1.5, body=0.3),
     Card(5, "Ice Golem", 2, TROOP, hp=1199, dmg=75, hitspeed=2.5, range=1.0, speed=1.0,
-         building_only=True),
+         building_only=True, body=0.5),
     Card(6, "Musketeer", 4, TROOP, hp=720, dmg=218, hitspeed=1.0, range=6.0, speed=1.0,
-         targets_air=True),
-    Card(7, "Mini PEKKA", 4, TROOP, hp=1361, dmg=720, hitspeed=1.8, range=1.0, speed=1.5),
-    Card(8, "Valkyrie", 4, TROOP, hp=1908, dmg=267, hitspeed=1.5, range=1.0, speed=1.0),
+         targets_air=True, body=0.45),
+    Card(7, "Mini PEKKA", 4, TROOP, hp=1361, dmg=720, hitspeed=1.8, range=1.0, speed=1.5, body=0.5),
+    Card(8, "Valkyrie", 4, TROOP, hp=1908, dmg=267, hitspeed=1.5, range=1.0, speed=1.0, body=0.5),
     Card(9, "Hog Rider", 4, TROOP, hp=1696, dmg=318, hitspeed=1.6, range=1.0, speed=2.0,
-         building_only=True),
+         building_only=True, body=0.55),
     Card(10, "Giant", 5, TROOP, hp=4091, dmg=254, hitspeed=1.5, range=1.2, speed=0.75,
-         building_only=True),
+         building_only=True, body=0.75),
     Card(11, "Minions", 3, TROOP, hp=230, dmg=129, hitspeed=1.0, range=1.6, speed=1.5,
-         count=3, flying=True, targets_air=True),
+         count=3, flying=True, targets_air=True, body=0.35),
     Card(12, "Baby Dragon", 4, TROOP, hp=1152, dmg=160, hitspeed=1.5, range=3.5,
-         speed=1.5, flying=True, targets_air=True),
+         speed=1.5, flying=True, targets_air=True, body=0.55),
     Card(13, "Cannon", 3, BUILDING, hp=824, dmg=212, hitspeed=1.0, range=5.5,
-         lifetime=30.0),
+         lifetime=30.0, body=0.9),
     Card(14, "Fireball", 4, SPELL, dmg=689, radius=2.5),
     Card(15, "Zap", 2, SPELL, dmg=192, radius=2.5),
 ]
@@ -69,6 +70,7 @@ DECK_GIANT_BEATDOWN = [10, 6, 12, 11, 8, 7, 14, 15]
 
 # Tower pseudo-cards (not part of the playable pool).
 TOWER_KING = Card(-1, "King Tower", 0, BUILDING, hp=4008, dmg=109, hitspeed=1.0,
-                  range=7.0, targets_air=True, deploy_time=0.0)
+                  range=7.0, targets_air=True, deploy_time=0.0, body=1.7)
 TOWER_PRINCESS = Card(-2, "Princess Tower", 0, BUILDING, hp=2534, dmg=107,
-                      hitspeed=0.8, range=7.5, targets_air=True, deploy_time=0.0)
+                      hitspeed=0.8, range=7.5, targets_air=True,
+                      deploy_time=0.0, body=1.4)

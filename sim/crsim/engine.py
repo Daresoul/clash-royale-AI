@@ -35,6 +35,7 @@ RETARGET_PERIOD = F(0.3)
 SIGHT = F(5.5)
 ATK_EPS = F(0.05)
 SPELL_TOWER_FACTOR = F(0.35)
+COLLIDE_RELAX = F(0.8)  # fraction of overlap resolved per tick (soft push)
 
 ELIXIR_START = 5.0
 ELIXIR_CAP = F(10.0)
@@ -82,6 +83,7 @@ class Engine:
         self.dep = np.zeros(MAX_E, dtype=F)
         self.rt = np.zeros(MAX_E, dtype=F)
         self.life = np.zeros(MAX_E, dtype=F)
+        self.rad = np.zeros(MAX_E, dtype=F)
         self.tgt = np.full(MAX_E, -1, dtype=np.int32)
         self.fly = np.zeros(MAX_E, dtype=bool)
         self.tair = np.zeros(MAX_E, dtype=bool)
@@ -139,6 +141,7 @@ class Engine:
         self.dep[i] = F(stats.deploy_time)
         self.rt[i] = F(0.0)
         self.life[i] = F(stats.lifetime)
+        self.rad[i] = F(stats.body)
         self.tgt[i] = -1
         self.fly[i] = stats.flying
         self.tair[i] = stats.targets_air
@@ -225,6 +228,7 @@ class Engine:
         self._king_activation()
         self._retarget()
         self._movement()
+        self._collision()
         self._attacks()
         self._deaths()
         self._end_check()
@@ -320,6 +324,49 @@ class Engine:
             if d > F(1e-6) and step > 0.0:
                 self.x[i] = self.x[i] + dx / d * step
                 self.y[i] = self.y[i] + dy / d * step
+
+
+    def _collision(self):
+        """Soft radial separation among living ground troops (v1: buildings,
+        towers and flyers have no bodies yet). Heavier units displace less
+        (mass = max HP). Jacobi: all displacements computed from the
+        post-movement snapshot, then applied together. All accumulation uses
+        np.sum over full-length masked vectors so that batch.py — which sums
+        windowed vectors whose extra entries are exactly 0.0 — is bit-exact
+        (adding IEEE zeros never perturbs a partial sum). Separation never
+        pushes a unit across the river line."""
+        sel = self.alive & ~self.fly & ~self.bldg & (self.rad > 0.0)
+        if sel.sum() < 2:
+            return
+        x, y, rad = self.x, self.y, self.rad
+        mass = self.max_hp
+        dx = x[None, :] - x[:, None]          # [i, j] = x_j - x_i
+        dy = y[None, :] - y[:, None]
+        d2 = dx * dx + dy * dy
+        d = np.sqrt(d2)
+        overlap = (rad[:, None] + rad[None, :]) - d
+        valid = sel[:, None] & sel[None, :] & (overlap > 0.0)
+        np.fill_diagonal(valid, False)
+        denom = np.maximum(mass[:, None] + mass[None, :], F(1.0))
+        share = mass[None, :] / denom         # j's mass share -> i's movement
+        d_safe = np.where(d > F(1e-6), d, F(1.0))
+        # perfectly stacked pairs (d ~ 0) get a deterministic index-based
+        # direction so they still separate (identical rule in batch.py)
+        idx = np.arange(MAX_E, dtype=F)
+        tie = np.sign(idx[:, None] - idx[None, :]).astype(F)
+        dir_x = np.where(d > F(1e-6), -dx / d_safe, tie)
+        dir_y = np.where(d > F(1e-6), -dy / d_safe, F(0.0))
+        push = np.where(valid, overlap * share * COLLIDE_RELAX, F(0.0))
+        disp_x = np.sum(dir_x * push, axis=1)
+        disp_y = np.sum(dir_y * push, axis=1)
+        moved = valid.any(axis=1)  # only actual collisions move anyone
+        nx = np.clip(x + disp_x, F(0.25), F(ARENA_W - 0.25))
+        ny = y + disp_y
+        south = y < F(RIVER_Y)
+        ny = np.where(south, np.minimum(ny, F(RIVER_Y - 0.05)),
+                      np.maximum(ny, F(RIVER_Y + 0.05)))
+        self.x = np.where(moved, nx, x)
+        self.y = np.where(moved, ny, y)
 
     def _attacks(self):
         for i in range(MAX_E):
