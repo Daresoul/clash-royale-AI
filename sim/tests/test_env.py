@@ -31,7 +31,7 @@ def test_observation_shapes():
     spatial, scalars = env.obs(0)
     assert spatial.shape == (N_SPATIAL, GRID_H, GRID_W) == (11, 16, 9)
     assert spatial.dtype == np.float32
-    assert scalars.shape == (N_SCALAR,) == (94,)
+    assert scalars.shape == (N_SCALAR,) == (14 + 5 * cards.N_CARDS,)
     assert scalars.dtype == np.float32
 
 

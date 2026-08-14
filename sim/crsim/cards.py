@@ -59,6 +59,10 @@ _POOL = [
          lifetime=30.0, body=0.9),
     Card(14, "Fireball", 4, SPELL, dmg=689, radius=2.5),
     Card(15, "Zap", 2, SPELL, dmg=192, radius=2.5),
+    # stats from sim/data game dumps at tournament level 11
+    Card(16, "Mega Minion", 3, TROOP, hp=837, dmg=312, hitspeed=1.5, range=1.6,
+         speed=1.0, flying=True, targets_air=True, body=0.6),
+    Card(17, "Arrows", 3, SPELL, dmg=369, radius=4.0),  # v1: 3 waves as one hit
 ]
 
 CARDS = {c.cid: c for c in _POOL}
@@ -67,6 +71,9 @@ N_CARDS = len(_POOL)
 
 DECK_HOG_CYCLE = [9, 4, 3, 13, 6, 5, 14, 15]
 DECK_GIANT_BEATDOWN = [10, 6, 12, 11, 8, 7, 14, 15]
+# the deployment deck: 2026 Arena-3 meta (giant-musketeer beatdown), all
+# cards account-legal by Arena 3 — this is what the account levels
+DECK_GIANT_A3 = [10, 6, 7, 8, 16, 3, 17, 14]
 
 # Tower pseudo-cards (not part of the playable pool).
 TOWER_KING = Card(-1, "King Tower", 0, BUILDING, hp=4008, dmg=109, hitspeed=1.0,

@@ -1,15 +1,16 @@
 from crsim import cards
 
 
-def test_card_pool_has_sixteen_cards():
-    # N_SCALAR = 94 depends on a 16-card pool (4 hand one-hots + next card).
-    assert cards.N_CARDS == 16
-    assert len(cards.CARDS) == 16
-    assert set(cards.CARDS.keys()) == set(range(16))
+def test_card_pool_size_matches_contract():
+    # N_SCALAR = 14 + 5*N_CARDS (4 hand one-hots + next card)
+    assert cards.N_CARDS == 18
+    assert len(cards.CARDS) == 18
+    assert set(cards.CARDS.keys()) == set(range(18))
 
 
 def test_decks_are_eight_cards_from_the_pool():
-    for deck in (cards.DECK_HOG_CYCLE, cards.DECK_GIANT_BEATDOWN):
+    for deck in (cards.DECK_HOG_CYCLE, cards.DECK_GIANT_BEATDOWN,
+                 cards.DECK_GIANT_A3):
         assert len(deck) == 8
         assert len(set(deck)) == 8
         for cid in deck:

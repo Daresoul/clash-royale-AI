@@ -17,7 +17,7 @@ from .engine import GRID_H, GRID_W, Engine
 F = np.float32
 
 N_SPATIAL = 11
-N_SCALAR = 94
+N_SCALAR = 14 + 5 * cards.N_CARDS  # 104 at pool=18
 CELLS = GRID_W * GRID_H
 ACTION_EVERY_TICKS = 2  # 0.2 s -> 5 Hz decisions
 
