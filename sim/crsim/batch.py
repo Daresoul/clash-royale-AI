@@ -291,8 +291,12 @@ class BatchEngine:
         dl = np.abs(x - E.BRIDGES[0])
         dr = np.abs(x - E.BRIDGES[1])
         bx = np.where(dl <= dr, E.BRIDGES[0], E.BRIDGES[1])
+        # aim half a tile INTO the destination side (see engine.py: landing
+        # exactly on y=16.0 froze southbound units mid-bridge forever)
+        bridge_wy = np.where(ty < E.RIVER_Y, F(E.RIVER_Y - 0.5),
+                             F(E.RIVER_Y + 0.5))
         wx = np.where(crossing, bx, tx)
-        wy = np.where(crossing, F(E.RIVER_Y), ty)
+        wy = np.where(crossing, bridge_wy, ty)
         stop = np.where(crossing, F(0.0), self.e[RNG])
         dxm = wx - x
         dym = wy - y

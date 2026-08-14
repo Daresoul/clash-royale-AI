@@ -96,6 +96,20 @@ def test_ground_unit_crosses_river_via_nearest_bridge():
     assert abs(eng.x[k] - 3.5) < 1.0  # crossed at the left bridge
 
 
+def test_ground_unit_crosses_river_southbound():
+    # the mirror of the northbound test — this direction was never covered,
+    # and units used to freeze at exactly y=16.0 (the y<16 boundary bug that
+    # silently disabled ALL side-1 ground offense)
+    eng = make_engine()
+    k = eng.spawn(1, KNIGHT, 5.0, 18.0)  # only enemies are towers -> marches
+    for _ in range(200):
+        eng.tick()
+        if eng.y[k] < 15.0:
+            break
+    assert eng.y[k] < 15.0, f"stuck at y={float(eng.y[k])}"
+    assert abs(eng.x[k] - 3.5) < 1.0  # crossed at the left bridge
+
+
 def test_flying_unit_crosses_river_anywhere():
     eng = make_engine()
     d = eng.spawn(0, BABY_DRAGON, 9.0, 14.0)

@@ -305,7 +305,10 @@ class Engine:
                 dl = abs(self.x[i] - BRIDGES[0])
                 dr = abs(self.x[i] - BRIDGES[1])
                 wx = BRIDGES[0] if dl <= dr else BRIDGES[1]
-                wy = F(RIVER_Y)
+                # aim half a tile INTO the destination side: landing exactly
+                # on y=16.0 classifies southbound units as "still north" and
+                # freezes them mid-bridge forever (the side-1 offense bug)
+                wy = F(RIVER_Y - 0.5) if ty < RIVER_Y else F(RIVER_Y + 0.5)
                 stop = F(0.0)
             else:
                 wx, wy = tx, ty
