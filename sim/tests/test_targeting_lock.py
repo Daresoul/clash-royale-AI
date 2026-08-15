@@ -117,3 +117,59 @@ def test_kite_lock_survives_distance():
     eng.x[a], eng.y[a] = 2.0, 14.0            # teleport: 7+ tiles, out of sight
     tick(eng, 5)
     assert eng.tgt[m] == a, "troop lock must survive leaving sight range"
+
+
+# ------------------------------------------------- F1: lock geometry
+
+def test_locked_on_tower_cannot_be_pulled_off():
+    """A unit already attacking a tower ignores later deploys — pulls
+    only work BEFORE the lock (the audit's headline bin-1)."""
+    eng = make_engine()
+    k = eng.spawn(0, KNIGHT, 14.5, 21.0)      # walks to s1 right princess
+    for _ in range(60):
+        eng.tick()
+        if eng.tgt[k] == 5 and eng.hp[5] < eng.max_hp[5]:
+            break
+    assert eng.tgt[k] == 5, "knight locked on the tower"
+    s = eng.spawn(1, SKELETONS, float(eng.x[k]) - 1.0, float(eng.y[k]))
+    tick(eng, 15)
+    assert eng.tgt[k] == 5, "deploying next to him must NOT pull him off"
+    assert eng.alive[s] or True
+
+
+def test_march_targets_crown_tower_not_off_path_building():
+    """Fallback march aims at the nearest enemy CROWN TOWER; an enemy
+    building outside sight must not magnetize the march."""
+    eng = make_engine()
+    c = eng.spawn(1, CANNON, 2.0, 20.0)       # far off the right lane
+    k = eng.spawn(0, KNIGHT, 14.5, 12.0)      # right lane, cannon 12+ away
+    tick(eng, 12)
+    assert eng.tgt[k] in (3, 4, 5), \
+        f"march target must be a crown tower, got slot {int(eng.tgt[k])}"
+
+
+def test_building_capture_requires_sight_entry():
+    """The march re-scans: a building entering the troop's sight radius
+    captures it (real pull geometry), and then it IS a hard lock."""
+    eng = make_engine()
+    k = eng.spawn(0, KNIGHT, 14.5, 12.0)
+    c = eng.spawn(1, CANNON, 12.5, 19.0)      # will enter sight en route
+    for _ in range(80):
+        eng.tick()
+        if eng.tgt[k] == c:
+            break
+    assert eng.tgt[k] == c, "cannon in sight range captures the march"
+    s = eng.spawn(1, SKELETONS, float(eng.x[k]), float(eng.y[k]) - 1.0)
+    tick(eng, 15)
+    assert eng.tgt[k] == c, "captured building target is a hard lock"
+
+
+def test_building_only_troop_not_magnetized_beyond_sight():
+    """Giant (sight 7.5) marching mid-lane must aim at the tower, not an
+    enemy building 10+ tiles away in the other lane."""
+    eng = make_engine()
+    c = eng.spawn(1, CANNON, 1.0, 22.0)
+    g = eng.spawn(0, GIANT, 14.5, 10.0)       # cannon ~18 tiles away
+    tick(eng, 12)
+    assert eng.tgt[g] in (3, 4, 5), \
+        "building-only fallback is the nearest crown tower, not any building"

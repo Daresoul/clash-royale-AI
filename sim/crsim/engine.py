@@ -95,6 +95,7 @@ class Engine:
         self.fhit = np.zeros(MAX_E, dtype=F)      # F4 windup on range entry
         self.inrng = np.zeros(MAX_E, dtype=bool)  # was in range last pass
         self.jump = np.zeros(MAX_E, dtype=bool)   # F6 river jumpers
+        self.hardlock = np.zeros(MAX_E, dtype=bool)  # F1: sight-acquired lock
         self.ddmg = np.zeros(MAX_E, dtype=F)      # death nova damage
         self.drad = np.zeros(MAX_E, dtype=F)
         self.dslow = np.zeros(MAX_E, dtype=F)
@@ -174,6 +175,7 @@ class Engine:
         self.fhit[i] = F(stats.first_hit)
         self.inrng[i] = False
         self.jump[i] = stats.jumps_river
+        self.hardlock[i] = False
         self.ddmg[i] = F(stats.death_dmg)
         self.drad[i] = F(stats.death_radius)
         self.dslow[i] = F(stats.death_slow)
@@ -337,14 +339,17 @@ class Engine:
                 self._activate_king(s)
 
     def _select_target(self, i):
-        """Nearest valid enemy; entity index is the tie-break (README §5).
+        """Returns (target, hardlock). Nearest valid enemy; entity index is
+        the tie-break (README §5).
 
-        Troops aggro the nearest candidate within their own sight range,
-        else march to the
-        nearest enemy building. Building-only troops consider buildings alone.
-        Buildings (towers, cannon) only take targets inside their own range."""
+        F1 geometry: troops (building-only included) acquire the nearest
+        legal candidate WITHIN THEIR SIGHT — that acquisition is a hard
+        lock. With nothing in sight they march toward the nearest enemy
+        CROWN TOWER, which is NOT a lock (the march keeps re-scanning, so
+        buildings capture the troop only by entering its sight — real
+        pull geometry). Defensive buildings (speed 0) acquire only inside
+        their own attack range."""
         best, best_d2 = -1, F(np.inf)
-        best_b, best_b_d2 = -1, F(np.inf)
         for j in range(MAX_E):
             if not self.alive[j] or self.side[j] == self.side[i]:
                 continue
@@ -357,16 +362,25 @@ class Engine:
             d2 = dx * dx + dy * dy
             if d2 < best_d2:
                 best, best_d2 = j, d2
-            if self.bldg[j] and d2 < best_b_d2:
-                best_b, best_b_d2 = j, d2
         if self.spd[i] == 0.0:  # towers and cannon: only inside own range
             reach = self.rng_[i] + ATK_EPS
-            return best if best >= 0 and best_d2 <= reach * reach else -1
-        if self.bonly[i]:
-            return best
+            if best >= 0 and best_d2 <= reach * reach:
+                return best, True
+            return -1, False
         if best >= 0 and best_d2 <= self.sight[i] * self.sight[i]:
-            return best
-        return best_b
+            return best, True
+        # fallback march: nearest enemy crown tower (ascending tie-break)
+        lo, hi_ = (3, 6) if self.side[i] == 0 else (0, 3)
+        bt, bt_d2 = -1, F(np.inf)
+        for j in range(lo, hi_):
+            if not self.alive[j]:
+                continue
+            dx = self.x[j] - self.x[i]
+            dy = self.y[j] - self.y[i]
+            d2 = dx * dx + dy * dy
+            if d2 < bt_d2:
+                bt, bt_d2 = j, d2
+        return bt, False
 
     def _lock_holds(self, i):
         """B0.5 sticky targeting: does i's current lock survive this scan?
@@ -393,9 +407,9 @@ class Engine:
             dy = self.y[j] - self.y[i]
             reach = self.rng_[i] + ATK_EPS
             return dx * dx + dy * dy <= reach * reach
-        if self.bldg[j] and not self.bonly[i]:
-            return False
-        return True
+        # F1: sight-acquired targets (troops AND buildings/towers) are hard
+        # locks; only the fallback tower-march keeps scanning
+        return bool(self.hardlock[i])
 
     def _retarget(self):
         for i in range(MAX_E):
@@ -404,7 +418,7 @@ class Engine:
             self.rt[i] = self.rt[i] - DT
             if self.rt[i] <= 0.0:
                 if not self._lock_holds(i):
-                    self.tgt[i] = self._select_target(i)
+                    self.tgt[i], self.hardlock[i] = self._select_target(i)
                 self.rt[i] = RETARGET_PERIOD
 
     def _movement(self):

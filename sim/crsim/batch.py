@@ -83,6 +83,7 @@ class BatchEngine:
         self.spawn_n = np.zeros((B, MAX_E), dtype=np.int32)
         self.inrng = np.zeros((B, MAX_E), dtype=bool)   # F4
         self.jump = np.zeros((B, MAX_E), dtype=bool)    # F6
+        self.hardlock = np.zeros((B, MAX_E), dtype=bool)  # F1
 
         self.cycles = np.zeros((2, B, 8), dtype=np.int64)
         for b in range(B):
@@ -116,6 +117,7 @@ class BatchEngine:
         self.spawn_n[b] = 0
         self.inrng[b] = False
         self.jump[b] = False
+        self.hardlock[b] = False
         for i, (tx, ty) in enumerate(E.TOWER_POS):
             tower = cards.TOWER_KING if i % 3 == 0 else cards.TOWER_PRINCESS
             s = 0 if i < 3 else 1
@@ -166,6 +168,7 @@ class BatchEngine:
         self.e[FHIT, b, i] = F(stats.first_hit)
         self.inrng[b, i] = False
         self.jump[b, i] = stats.jumps_river
+        self.hardlock[b, i] = False
         self.tgt[b, i] = -1
         self.fly[b, i] = stats.flying
         self.tair[b, i] = stats.targets_air
@@ -332,7 +335,8 @@ class BatchEngine:
         return int(cols[-1]) + 1 if cols.size else NT
 
     def _select_targets(self, hi):
-        """Vectorised twin of engine.Engine._select_target. Returns (B, hi)."""
+        """Vectorised twin of engine.Engine._select_target (F1 geometry).
+        Returns (targets, hardlock), each (B, hi)."""
         x, y = self.e[X, :, :hi], self.e[Y, :, :hi]
         alive = self.alive[:, :hi]
         side = self.side[:, :hi]
@@ -347,18 +351,26 @@ class BatchEngine:
         d2v = np.where(valid, d2, inf)
         best = np.argmin(d2v, axis=2).astype(np.int32)  # first-min tie-break
         best_d2 = np.take_along_axis(d2v, best[..., None], 2)[..., 0]
-        d2b = np.where(valid & self.bldg[:, None, :hi], d2, inf)
-        best_b = np.argmin(d2b, axis=2).astype(np.int32)
-        best_b_d2 = np.take_along_axis(d2b, best_b[..., None], 2)[..., 0]
         best = np.where(best_d2 < inf, best, -1)
-        best_b = np.where(best_b_d2 < inf, best_b, -1)
+
+        # fallback march: nearest enemy CROWN TOWER (slots 0-5), never a lock
+        tower_ok = alive[:, None, :NT] & (side[:, None, :NT]
+                                          != side[:, :, None])
+        d2t = np.where(tower_ok, d2[:, :, :NT], inf)
+        best_t = np.argmin(d2t, axis=2).astype(np.int32)
+        best_t_d2 = np.take_along_axis(d2t, best_t[..., None], 2)[..., 0]
+        best_t = np.where(best_t_d2 < inf, best_t, -1)
 
         reach = self.e[RNG, :, :hi] + E.ATK_EPS
         r_building = np.where(best_d2 <= reach * reach, best, -1)
         sight = self.e[SIG, :, :hi]
-        r_troop = np.where(best_d2 <= sight * sight, best, best_b)
-        return np.where(self.e[SPD, :, :hi] == 0.0, r_building,
-                        np.where(self.bonly[:, :hi], best, r_troop))
+        in_sight = best_d2 <= sight * sight
+        stationary = self.e[SPD, :, :hi] == 0.0
+        tgt = np.where(stationary, r_building,
+                       np.where(in_sight, best, best_t))
+        locked = np.where(stationary, r_building >= 0,
+                          in_sight & (best >= 0))
+        return tgt, locked
 
     def _lock_holds(self):
         """Vectorised twin of engine.Engine._lock_holds (B0.5). (B, MAX_E)."""
@@ -374,8 +386,9 @@ class BatchEngine:
         dy = self._gather_target(self.e[Y]) - self.e[Y]
         reach = self.e[RNG] + E.ATK_EPS
         in_range = dx * dx + dy * dy <= reach * reach
-        hold = np.where(self.e[SPD] == 0.0, in_range,
-                        ~(t_bldg & ~self.bonly))
+        # F1: sight-acquired targets are hard locks; the fallback tower
+        # march (hardlock False) keeps scanning
+        hold = np.where(self.e[SPD] == 0.0, in_range, self.hardlock)
         return legal & hold
 
     def _retarget(self, active_e):
@@ -385,8 +398,10 @@ class BatchEngine:
             scan = need & ~self._lock_holds()
             hi = self._hi()
             tgt_new = np.full_like(self.tgt, -1)
-            tgt_new[:, :hi] = self._select_targets(hi)
+            lock_new = np.zeros_like(self.hardlock)
+            tgt_new[:, :hi], lock_new[:, :hi] = self._select_targets(hi)
             self.tgt = np.where(scan, tgt_new, self.tgt)
+            self.hardlock = np.where(scan, lock_new, self.hardlock)
             self.e[RT] = np.where(need, E.RETARGET_PERIOD, self.e[RT])
 
     def _gather_target(self, arr):
