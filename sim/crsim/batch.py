@@ -27,8 +27,8 @@ F = np.float32
 # float column indices into e[NCOL, B, MAX_E]
 (X, Y, HP, MAXHP, DMG, HSPD, RNG, SPD, CD, DEP, RT, LIFE, RAD,
  SIG, MASS, SPL, STUN, HSTUN, SLOWT, DDMG, DRAD, DSLOW,
- SPWT, SPWP) = range(24)
-NCOL = 24
+ SPWT, SPWP, DECAY) = range(25)
+NCOL = 25
 
 MAX_E = E.MAX_E
 NT = E.N_TOWERS
@@ -140,6 +140,8 @@ class BatchEngine:
         self.e[DEP, b, i] = F(stats.deploy_time)
         self.e[RT, b, i] = F(0.0)
         self.e[LIFE, b, i] = F(stats.lifetime)
+        self.e[DECAY, b, i] = (F(stats.hp) * E.DT / F(stats.lifetime)
+                               if stats.lifetime > 0 else F(0.0))
         self.e[RAD, b, i] = F(stats.body)
         self.e[SIG, b, i] = F(stats.sight)
         self.e[MASS, b, i] = F(stats.mass)
@@ -235,7 +237,9 @@ class BatchEngine:
         self.tick_counts[act] += 1
         t = self.tick_counts * 0.1  # (B,) float64, matches engine.py's t
 
-        rate = np.where(self.overtime, F(3.0),
+        # x2 after 2:00 of regulation; x3 only in the LAST minute of
+        # overtime (Nov-2019 rule — NOT the whole overtime)
+        rate = np.where(t >= 240.0, F(3.0),
                         np.where(t >= 120.0, F(2.0), F(1.0))).astype(F)
         new_el = np.minimum(self.elixir + rate * E.ELIXIR_PER_TICK,
                             E.ELIXIR_CAP)
@@ -268,6 +272,9 @@ class BatchEngine:
         self.e[CD] = np.where(ticking, self.e[CD] - E.DT, self.e[CD])
         haslife = ticking & (self.e[LIFE] > 0.0)
         self.e[LIFE] = np.where(haslife, self.e[LIFE] - E.DT, self.e[LIFE])
+        # continuous building decay (engine.py order: decay then backstop)
+        self.e[HP] = np.where(haslife, self.e[HP] - self.e[DECAY],
+                              self.e[HP])
         expired = haslife & (self.e[LIFE] <= 0.0)
         self.e[HP] = np.where(expired, F(0.0), self.e[HP])
 
@@ -543,9 +550,11 @@ class BatchEngine:
         c0, c1 = self.crowns[0], self.crowns[1]
         diff = c0 != c1
         lead = np.where(c0 > c1, 0, 1).astype(np.int8)
+        # simultaneous king kills (3-3) are a draw
+        lead3 = np.where(c0 == c1, -1, lead).astype(np.int8)
 
         three = run & ((c0 >= 3) | (c1 >= 3))
-        self._finish(three, lead)
+        self._finish(three, lead3)
         run &= ~three
 
         reg = run & ~self.overtime & (t >= E.REG_TIME)
@@ -559,13 +568,14 @@ class BatchEngine:
 
         mx = run & self.overtime & (t >= E.MAX_TIME)
         if mx.any():
-            frac = np.where(self.alive[:, :NT],
-                            self.e[HP][:, :NT] / self.e[MAXHP][:, :NT],
-                            F(0.0))
-            f0 = frac[:, :3].min(axis=1)
-            f1 = frac[:, 3:].min(axis=1)
-            tie_w = np.where(f0 == f1, -1,
-                             np.where(f0 > f1, 0, 1)).astype(np.int8)
+            # tiebreaker kills the least-ABSOLUTE-hp tower (engine.py
+            # tower_hp_min), not the lowest fraction
+            hp_abs = np.where(self.alive[:, :NT], self.e[HP][:, :NT],
+                              F(0.0))
+            h0 = hp_abs[:, :3].min(axis=1)
+            h1 = hp_abs[:, 3:].min(axis=1)
+            tie_w = np.where(h0 == h1, -1,
+                             np.where(h0 > h1, 0, 1)).astype(np.int8)
             self._finish(mx, tie_w)
 
     def _finish(self, mask, winner):

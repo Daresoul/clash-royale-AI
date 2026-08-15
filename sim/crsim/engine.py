@@ -83,6 +83,7 @@ class Engine:
         self.dep = np.zeros(MAX_E, dtype=F)
         self.rt = np.zeros(MAX_E, dtype=F)
         self.life = np.zeros(MAX_E, dtype=F)
+        self.decay = np.zeros(MAX_E, dtype=F)  # hp lost per tick (buildings)
         self.rad = np.zeros(MAX_E, dtype=F)
         self.sight = np.zeros(MAX_E, dtype=F)
         self.mass = np.zeros(MAX_E, dtype=F)
@@ -157,6 +158,8 @@ class Engine:
         self.dep[i] = F(stats.deploy_time)
         self.rt[i] = F(0.0)
         self.life[i] = F(stats.lifetime)
+        self.decay[i] = (F(stats.hp) * DT / F(stats.lifetime)
+                         if stats.lifetime > 0 else F(0.0))
         self.rad[i] = F(stats.body)
         self.sight[i] = F(stats.sight)
         self.mass[i] = F(stats.mass)
@@ -255,7 +258,9 @@ class Engine:
         self.tick_count += 1
         self.t = self.tick_count * 0.1
 
-        rate = 3 if self.overtime else (2 if self.t >= 120.0 else 1)
+        # x2 after 2:00 of regulation; x3 only in the LAST minute of
+        # overtime (Nov-2019 rule — NOT the whole overtime)
+        rate = 3 if self.t >= 240.0 else (2 if self.t >= 120.0 else 1)
         self.elixir = np.minimum(self.elixir + F(rate) * ELIXIR_PER_TICK, ELIXIR_CAP)
 
         self._timers()
@@ -284,6 +289,10 @@ class Engine:
             self.cd[i] = self.cd[i] - DT
             if self.life[i] > 0.0:
                 self.life[i] = self.life[i] - DT
+                # buildings decay continuously (hp/lifetime per second),
+                # so a damaged building near end-of-life tanks less — the
+                # hard cutoff below is only the exact-expiry backstop
+                self.hp[i] = self.hp[i] - self.decay[i]
                 if self.life[i] <= 0.0:
                     self.hp[i] = F(0.0)
 
@@ -571,7 +580,10 @@ class Engine:
 
     def _end_check(self):
         if self.crowns[0] >= 3 or self.crowns[1] >= 3:
-            self._finish(0 if self.crowns[0] > self.crowns[1] else 1)
+            if self.crowns[0] == self.crowns[1]:
+                self._finish(-1)  # simultaneous king kills: 3-3 draw
+            else:
+                self._finish(0 if self.crowns[0] > self.crowns[1] else 1)
             return
         if not self.overtime and self.t >= REG_TIME:
             if self.crowns[0] != self.crowns[1]:
@@ -583,15 +595,27 @@ class Engine:
             self._finish(0 if self.crowns[0] > self.crowns[1] else 1)
             return
         if self.t >= MAX_TIME:
-            f0, f1 = self.tower_hp_fraction(0), self.tower_hp_fraction(1)
-            if f0 == f1:
+            # the real tiebreaker kills the tower with the least ABSOLUTE
+            # health (towers drain at equal rates) — not the lowest
+            # fraction; the two disagree when a king faces a princess
+            h0, h1 = self.tower_hp_min(0), self.tower_hp_min(1)
+            if h0 == h1:
                 self._finish(-1)
             else:
-                self._finish(0 if f0 > f1 else 1)
+                self._finish(0 if h0 > h1 else 1)
 
     def _finish(self, winner):
         self.done = True
         self.winner = winner
+
+    def tower_hp_min(self, s):
+        """Lowest ABSOLUTE tower HP for side s (tiebreaker rule); dead
+        towers count as 0."""
+        lo = float("inf")
+        for i in range(3 * s, 3 * s + 3):
+            hp = float(self.hp[i]) if self.alive[i] else 0.0
+            lo = min(lo, hp)
+        return lo
 
     def tower_hp_fraction(self, s):
         """Lowest tower HP fraction for side s; dead towers count as 0."""

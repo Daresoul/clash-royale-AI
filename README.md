@@ -392,8 +392,9 @@ Planned but not yet written: the duel harness (§6.4), the rollout visualiser
 | Sight | per-card (5.5–9.5) | Aggro radius from game data (was a global 5.5 before A2) |
 | Arena | 18 x 32 tiles | River at y=16, bridges at x=3.5 and x=14.5 |
 | Towers | king 4824 HP, princess 3052 HP | Tournament level 11 (the old 4008/2534 were level-9 values). Side 0 at y≈2.5/6.5, side 1 at y≈29.5/25.5 |
-| Elixir | 2.8 s each, cap 10, start 5 | Double at t=120, triple in overtime |
-| Match | 180 s regular + 120 s overtime | Tied at expiry → lowest tower HP fraction loses |
+| Elixir | 2.8 s each, cap 10, start 5 | Double at t=120; triple only in the LAST minute of overtime (t≥240) — the Nov-2019 rule |
+| Match | 180 s regular + 120 s overtime | Tied at expiry → lowest ABSOLUTE tower HP loses (real tiebreaker rule; fractions stay for reward shaping only). Simultaneous king kills = 3-3 draw |
+| Building decay | hp/lifetime per second | Buildings drain continuously once deployed (wiki "Hitpoints lost per second"), not a hard timer cutoff |
 | Spell crown factor | per-spell (0.20–0.25) | `crown_factor` in cards.py; the old global 0.35 was wrong (Fireball/Zap 0.25, Arrows 0.20 after the June-2026 nerfs) |
 
 Reward shaping (in `env.py`): potential-based on crown differential

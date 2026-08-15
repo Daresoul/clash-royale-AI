@@ -45,11 +45,17 @@ def test_elixir_double_time_after_120s():
     assert abs(eng.elixir[0] - 2.0) < 0.01
 
 
-def test_elixir_triple_in_overtime():
+def test_elixir_double_in_first_ot_minute_triple_in_last():
+    # triple elixir starts only in the LAST minute of overtime (the
+    # Nov-2019 rule); the first overtime minute stays at double
     eng = make_engine()
     run_ticks(eng, 1810)  # past 180 s, tied 0-0 -> overtime
     assert not eng.done
     assert eng.overtime
+    eng.elixir[:] = 0.0
+    run_ticks(eng, 28)
+    assert abs(eng.elixir[0] - 2.0) < 0.01
+    run_ticks(eng, 2400 - 1838)  # into the last minute (t >= 240)
     eng.elixir[:] = 0.0
     run_ticks(eng, 28)
     assert abs(eng.elixir[0] - 3.0) < 0.01
