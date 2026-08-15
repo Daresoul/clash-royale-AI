@@ -58,6 +58,25 @@ def test_tiebreaker_uses_absolute_hp_not_fraction():
     assert eng.winner == 0, "tiebreaker kills the least-HP tower (absolute)"
 
 
+def test_tiebreaker_at_1_1_compares_surviving_towers():
+    """Destroyed towers are OUT of the tiebreaker comparison (they're
+    gone, not 'zero HP') — a 1-1 timeout compares each side's weakest
+    SURVIVING tower. Counting dead towers as 0 made every 1-1 timeout a
+    draw."""
+    eng = make_engine()
+    eng.hp[1] = 0.0                          # s0 loses left princess
+    eng.hp[4] = 0.0                          # s1 loses left princess
+    eng.tick()                               # crowns 1-1
+    assert eng.crowns == [1, 1]
+    eng.overtime = True
+    eng.tick_count = 2999
+    eng.hp[2] = np.float32(2000.0)           # s0's weakest survivor
+    eng.hp[5] = np.float32(1500.0)           # s1's weakest survivor: lower
+    eng.tick()
+    assert eng.done
+    assert eng.winner == 0, "s1's 1500-hp tower dies first; s1 loses"
+
+
 def test_simultaneous_king_kill_is_a_draw():
     eng = make_engine()
     eng.hp[0] = 0.0

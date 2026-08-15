@@ -568,10 +568,11 @@ class BatchEngine:
 
         mx = run & self.overtime & (t >= E.MAX_TIME)
         if mx.any():
-            # tiebreaker kills the least-ABSOLUTE-hp tower (engine.py
-            # tower_hp_min), not the lowest fraction
+            # tiebreaker kills the least-ABSOLUTE-hp SURVIVING tower
+            # (engine.py tower_hp_min) — dead towers are out of the
+            # comparison, they are not "zero hp"
             hp_abs = np.where(self.alive[:, :NT], self.e[HP][:, :NT],
-                              F(0.0))
+                              F(np.inf))
             h0 = hp_abs[:, :3].min(axis=1)
             h1 = hp_abs[:, 3:].min(axis=1)
             tie_w = np.where(h0 == h1, -1,

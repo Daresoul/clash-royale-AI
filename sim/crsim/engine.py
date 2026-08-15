@@ -609,12 +609,14 @@ class Engine:
         self.winner = winner
 
     def tower_hp_min(self, s):
-        """Lowest ABSOLUTE tower HP for side s (tiebreaker rule); dead
-        towers count as 0."""
+        """Lowest ABSOLUTE tower HP among side s's SURVIVING towers
+        (tiebreaker rule). Destroyed towers are out of the comparison —
+        counting them as 0 made every 1-1/2-2 timeout a draw. A side
+        always has a living king here (a dead king ended the match)."""
         lo = float("inf")
         for i in range(3 * s, 3 * s + 3):
-            hp = float(self.hp[i]) if self.alive[i] else 0.0
-            lo = min(lo, hp)
+            if self.alive[i]:
+                lo = min(lo, float(self.hp[i]))
         return lo
 
     def tower_hp_fraction(self, s):
