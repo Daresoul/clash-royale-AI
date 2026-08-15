@@ -76,10 +76,11 @@ _POOL = [
     Card(4, "Ice Spirit", 1, TROOP, hp=215, dmg=110, hitspeed=2.5, range=2.5,
          speed=2.0, targets_air=True, body=0.3, sight=5.5, mass=1,
          load_time=0.1, splash=1.5, stun=1.1, kamikaze=True),
-    # B5: death nova 84 in radius 2.0 (hits air) + 1.5s slow (-30%)
+    # B5: death nova 84 in radius 2.0 (hits air) + 2s slow (-30%)
+    # (slow duration 2.0 per wiki infobox; the dump's buff_time 1500 is stale)
     Card(5, "Ice Golem", 2, TROOP, hp=1315, dmg=84, hitspeed=2.5, range=1.0,
          speed=0.75, building_only=True, body=0.5, sight=7.0, mass=6,
-         load_time=1.5, death_dmg=84, death_radius=2.0, death_slow=1.5),
+         load_time=1.5, death_dmg=84, death_radius=2.0, death_slow=2.0),
     Card(6, "Musketeer", 4, TROOP, hp=721, dmg=217, hitspeed=1.0, range=6.0,
          speed=1.0, targets_air=True, body=0.45, sight=6.0, mass=5,
          load_time=0.2),

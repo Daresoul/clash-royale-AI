@@ -63,6 +63,25 @@ edge-based. Under center-based semantics they make melee unreachable
 (Skeleton body 0.5 + Giant 0.75 = 1.25 min separation > 0.5 range).
 cards.py keeps v1-pragmatic ranges/bodies until B8 converts both.
 
+## Arena 0-3 expansion cards — wiki-verified L11 values (2026-08-15)
+
+| Card | HP | Dmg | HS | Range | Speed | Count | Mechanics |
+|---|---|---|---|---|---|---|---|
+| Spear Goblins | 133 | 81 | **1.6** (4/8/2026) | 5.0 | 120 | x3 | plain ranged |
+| Barbarians | 691 | 191 | **1.4** (2/3/2026) | melee | 60 | x5 | plain melee; +3% & +4% HP 2026 |
+| Bomber | 304 | 225 | 1.8 | 4.5 | 60 | x1 | splash 1.5, ground-only |
+| Goblin Hut | 1228 | — | — | — | — | — | **DRIP: 1 SpearGob / 2.2s** (dump's 3-wave/10s is the old 2022 hut!), 30s life, death spawn 1 |
+| Goblin Cage | 780 | — | — | — | — | — | 20s life, death -> Goblin Brawler 1080hp/337dmg (~1.1s HS; speed from dump at entry) |
+| Tombstone | 529 | — | — | — | — | — | 2x Skeleton / **3.5s** (dump + evo-arithmetic agree; infobox says 4s — flagged), 30s life, death 4x Skeleton |
+| Battle Ram | 967 | 286 (charge 573) | 1.3 post-charge? | melee 0.5 | 60->120 charging | x1 | charge range 3.5, bldg-only, death 2x Barbarian |
+
+Corrections applied to shipped cards from this sweep:
+- **Ice Golem death slow duration = 2.0s** (wiki infobox: radius 2,
+  -30%, 2 sec) — dump buff_time 1500 was stale; cards.py updated.
+- Ice Golem nova radius 2.0, damage 84, -30% all confirmed.
+- Zap stun 0.5s, Ice Spirit freeze 1.1s / splash 1.5 / range 2.5 / hits
+  air: all confirmed by infoboxes.
+
 ## Open items
 
 - Cannon dmg 201 is derived (212 x 0.95); confirm in-game.
