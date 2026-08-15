@@ -66,6 +66,7 @@ class Engine:
         self.crowns = [0, 0]
         self.elixir = np.full(2, ELIXIR_START, dtype=F)
         self.deal_t = np.zeros((2, 4), dtype=F)  # F2: per-hand-slot deal timer
+        self.pending = []  # F5: in-flight spells [timer, side, cid, x, y]
         self.king_active = [False, False]
         # lane openings from fallen princess towers: [side][0=left,1=right]
         # True means `side` may deploy troops in the enemy quarter on that lane
@@ -250,7 +251,38 @@ class Engine:
                 self.spawn(s, cid, ux, uy)
         return True
 
+    MAX_PENDING = 16  # matches batch.py's fixed queue; unreachable in play
+
     def _cast_spell(self, s, card, ex, ey):
+        """F5: travel-time spells launch from the OWN KING TOWER and land
+        dist/proj_speed seconds later at the aim point (pre-moving out of
+        the circle dodges them). Zap (proj_speed 0) stays instant."""
+        if card.proj_speed > 0.0 and len(self.pending) < self.MAX_PENDING:
+            kx, ky = TOWER_POS[0] if s == 0 else TOWER_POS[3]
+            dx = F(ex) - F(kx)
+            dy = F(ey) - F(ky)
+            d = np.sqrt(dx * dx + dy * dy)
+            self.pending.append([d / F(card.proj_speed), s, card.cid,
+                                 F(ex), F(ey)])
+            return
+        self._apply_spell(s, card, ex, ey)
+
+    def _spells(self):
+        """Advance in-flight spells; apply the ones that land, preserving
+        cast order (batch.py's queue slots reproduce this order)."""
+        if not self.pending:
+            return
+        still = []
+        for entry in self.pending:
+            entry[0] = entry[0] - DT
+            if entry[0] <= 0.0:
+                self._apply_spell(entry[1], cards.CARDS[entry[2]],
+                                  entry[3], entry[4])
+            else:
+                still.append(entry)
+        self.pending = still
+
+    def _apply_spell(self, s, card, ex, ey):
         r2 = F(card.radius) * F(card.radius)
         for i in range(MAX_E):
             if not self.alive[i] or self.side[i] == s:
@@ -279,6 +311,7 @@ class Engine:
         self.elixir = np.minimum(self.elixir + F(rate) * ELIXIR_PER_TICK, ELIXIR_CAP)
         self.deal_t = np.maximum(self.deal_t - DT, F(0.0))  # F2
 
+        self._spells()
         self._timers()
         self._spawners()
         self._king_activation()

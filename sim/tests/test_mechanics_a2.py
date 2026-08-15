@@ -60,12 +60,12 @@ def test_per_spell_crown_tower_factors():
     arrows = cards.CARD_BY_NAME["Arrows"]
 
     eng = make_engine()
-    eng._cast_spell(0, zap, np.float32(14.5), np.float32(25.5))
+    eng._apply_spell(0, zap, np.float32(14.5), np.float32(25.5))
     expected = np.float32(3052) - np.float32(192) * np.float32(0.25)
     assert abs(float(eng.hp[5]) - float(expected)) < 0.5
 
     eng2 = make_engine()
-    eng2._cast_spell(0, arrows, np.float32(14.5), np.float32(25.5))
+    eng2._apply_spell(0, arrows, np.float32(14.5), np.float32(25.5))
     expected2 = np.float32(3052) - np.float32(366) * np.float32(0.20)
     assert abs(float(eng2.hp[5]) - float(expected2)) < 0.5
 
@@ -74,5 +74,5 @@ def test_spells_hit_troops_at_full_damage():
     zap = cards.CARD_BY_NAME["Zap"]
     eng = make_engine()
     k = eng.spawn(1, KNIGHT, 9.0, 20.0)
-    eng._cast_spell(0, zap, np.float32(9.0), np.float32(20.0))
+    eng._apply_spell(0, zap, np.float32(9.0), np.float32(20.0))
     assert abs(float(eng.hp[k]) - (1766 - 192)) < 0.5

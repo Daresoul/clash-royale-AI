@@ -149,6 +149,7 @@ def test_spell_damage_to_towers_is_reduced():
     assert eng.hand[0][0] == FIREBALL
     eng.deal_t[:] = 0.0
     assert eng.play(0, 0, 14.5, 25.5)  # onto s1 right princess tower
+    run_ticks(eng, 26)  # F5: ~2.4s flight from the king tower
     expected = np.float32(3052) - np.float32(688) * np.float32(0.25)
     assert abs(eng.hp[5] - expected) < 0.5
 

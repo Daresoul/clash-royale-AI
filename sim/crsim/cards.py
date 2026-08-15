@@ -62,6 +62,8 @@ class Card:
     first_hit: float = 0.0     # windup on entering attack range (F4);
                                # = hit_speed - load_time, wiki-verified
     jumps_river: bool = False  # Hog-class river jumpers (F6)
+    proj_speed: float = 0.0    # spell travel, tiles/s from own king tower
+                               # (F5); 0 = instant (Zap)
 
 
 _POOL = [
@@ -105,13 +107,15 @@ _POOL = [
          sight=5.5, mass=5, load_time=1.2, splash=1.5, first_hit=0.3),
     Card(13, "Cannon", 3, BUILDING, hp=824, dmg=201, hitspeed=1.0, range=5.5,
          lifetime=30.0, body=0.9, sight=5.5, mass=0, first_hit=1.0),
-    Card(14, "Fireball", 4, SPELL, dmg=688, radius=2.5, crown_factor=0.25),
+    Card(14, "Fireball", 4, SPELL, dmg=688, radius=2.5, crown_factor=0.25,
+         proj_speed=10.0),
     Card(15, "Zap", 2, SPELL, dmg=192, radius=2.5, crown_factor=0.25,
          stun=0.5),
     Card(16, "Mega Minion", 3, TROOP, hp=837, dmg=312, hitspeed=1.5,
          range=1.6, speed=1.0, flying=True, targets_air=True, body=0.6,
          sight=5.5, mass=6, load_time=1.1, first_hit=0.4),
-    Card(17, "Arrows", 3, SPELL, dmg=366, radius=3.5, crown_factor=0.20),
+    Card(17, "Arrows", 3, SPELL, dmg=366, radius=3.5, crown_factor=0.20,
+         proj_speed=18.33),
 ]
 
 CARDS = {c.cid: c for c in _POOL}

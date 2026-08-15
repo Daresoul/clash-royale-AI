@@ -64,6 +64,16 @@ class BatchEngine:
         self.crowns = np.zeros((2, B), dtype=np.int64)
         self.elixir = np.full((2, B), E.ELIXIR_START, dtype=F)
         self.deal_t = np.zeros((2, B, 4), dtype=F)  # F2
+        # F5: in-flight spells, fixed queue per match; seq preserves cast
+        # order so same-tick landings apply in engine.py's list order
+        self.PMAX = E.Engine.MAX_PENDING
+        self.p_t = np.zeros((B, self.PMAX), dtype=F)
+        self.p_cid = np.full((B, self.PMAX), -1, dtype=np.int32)
+        self.p_side = np.zeros((B, self.PMAX), dtype=np.int8)
+        self.p_x = np.zeros((B, self.PMAX), dtype=F)
+        self.p_y = np.zeros((B, self.PMAX), dtype=F)
+        self.p_seq = np.zeros((B, self.PMAX), dtype=np.int64)
+        self.p_ctr = np.zeros(B, dtype=np.int64)
         self.king_active = np.zeros((2, B), dtype=bool)
         self.opened = np.zeros((2, 2, B), dtype=bool)  # [side][lane][b]
 
@@ -101,6 +111,9 @@ class BatchEngine:
         self.crowns[:, b] = 0
         self.elixir[:, b] = E.ELIXIR_START
         self.deal_t[:, b] = 0.0
+        self.p_cid[b] = -1
+        self.p_t[b] = 0.0
+        self.p_ctr[b] = 0
         self.king_active[:, b] = False
         self.opened[:, :, b] = False
         self.alive[b] = False
@@ -232,6 +245,45 @@ class BatchEngine:
         return True
 
     def _cast_spell(self, b, s, card, ex, ey):
+        """F5 twin of engine.Engine._cast_spell: enqueue travel-time
+        spells (launch = own king tower), apply instant ones directly."""
+        if card.proj_speed > 0.0:
+            free = np.nonzero(self.p_cid[b] < 0)[0]
+            if free.size:
+                slot = int(free[0])
+                kx, ky = E.TOWER_POS[0] if s == 0 else E.TOWER_POS[3]
+                dx = F(ex) - F(kx)
+                dy = F(ey) - F(ky)
+                d = np.sqrt(dx * dx + dy * dy)
+                self.p_t[b, slot] = d / F(card.proj_speed)
+                self.p_cid[b, slot] = card.cid
+                self.p_side[b, slot] = s
+                self.p_x[b, slot] = F(ex)
+                self.p_y[b, slot] = F(ey)
+                self.p_seq[b, slot] = self.p_ctr[b]
+                self.p_ctr[b] += 1
+                return
+        self._apply_spell(b, s, card, ex, ey)
+
+    def _spells(self, act):
+        """Advance in-flight spells; land expiring ones in cast order."""
+        live = (self.p_cid >= 0) & act[:, None]
+        if not live.any():
+            return
+        self.p_t = np.where(live, self.p_t - E.DT, self.p_t)
+        exp = live & (self.p_t <= 0.0)
+        if exp.any():
+            entries = sorted(zip(*np.nonzero(exp)),
+                             key=lambda bs: (bs[0],
+                                             self.p_seq[bs[0], bs[1]]))
+            for b, slot in entries:
+                b, slot = int(b), int(slot)
+                self._apply_spell(b, int(self.p_side[b, slot]),
+                                  cards.CARDS[int(self.p_cid[b, slot])],
+                                  self.p_x[b, slot], self.p_y[b, slot])
+                self.p_cid[b, slot] = -1
+
+    def _apply_spell(self, b, s, card, ex, ey):
         r2 = F(card.radius) * F(card.radius)
         dx = self.e[X, b] - ex
         dy = self.e[Y, b] - ey
@@ -265,6 +317,7 @@ class BatchEngine:
                                np.maximum(self.deal_t - E.DT, F(0.0)),
                                self.deal_t)
 
+        self._spells(act)
         al = self.alive & act[:, None]
         self._timers(al)
         self._spawners(al)
