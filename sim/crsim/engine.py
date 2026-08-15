@@ -96,6 +96,10 @@ class Engine:
         self.dslow = np.zeros(MAX_E, dtype=F)
         self.dspawn_cid = np.full(MAX_E, -1, dtype=np.int32)
         self.dspawn_n = np.zeros(MAX_E, dtype=np.int32)
+        self.spawn_cid = np.full(MAX_E, -1, dtype=np.int32)   # B6
+        self.spawn_n = np.zeros(MAX_E, dtype=np.int32)
+        self.spawn_pause = np.zeros(MAX_E, dtype=F)
+        self.spawn_t = np.zeros(MAX_E, dtype=F)
         self.tgt = np.full(MAX_E, -1, dtype=np.int32)
         self.fly = np.zeros(MAX_E, dtype=bool)
         self.tair = np.zeros(MAX_E, dtype=bool)
@@ -166,6 +170,10 @@ class Engine:
         self.dslow[i] = F(stats.death_slow)
         self.dspawn_cid[i] = stats.death_spawn_cid
         self.dspawn_n[i] = stats.death_spawn_count
+        self.spawn_cid[i] = stats.spawn_cid
+        self.spawn_n[i] = stats.spawn_count
+        self.spawn_pause[i] = F(stats.spawn_pause)
+        self.spawn_t[i] = F(stats.spawn_pause)  # first wave one pause in
         self.tgt[i] = -1
         self.fly[i] = stats.flying
         self.tair[i] = stats.targets_air
@@ -251,6 +259,7 @@ class Engine:
         self.elixir = np.minimum(self.elixir + F(rate) * ELIXIR_PER_TICK, ELIXIR_CAP)
 
         self._timers()
+        self._spawners()
         self._king_activation()
         self._retarget()
         self._movement()
@@ -277,6 +286,25 @@ class Engine:
                 self.life[i] = self.life[i] - DT
                 if self.life[i] <= 0.0:
                     self.hp[i] = F(0.0)
+
+    def _spawners(self):
+        """B6: periodic spawner buildings. Whole wave lands at once (the
+        game's 0.5s intra-wave stagger is a documented v1 skip); the
+        clock starts after deploy and pauses while stunned. Ascending
+        order — slot allocation must match batch.py's loop."""
+        for i in range(MAX_E):
+            if (not self.alive[i] or self.dep[i] > 0.0
+                    or self.spawn_n[i] == 0 or self.stun_t[i] > 0.0):
+                continue
+            self.spawn_t[i] = self.spawn_t[i] - DT
+            if self.spawn_t[i] <= 0.0:
+                cid = int(self.spawn_cid[i])
+                for k in range(int(self.spawn_n[i])):
+                    ox, oy = FORMATION[k]
+                    ux = min(max(float(self.x[i]) + ox, 0.0), ARENA_W)
+                    uy = min(max(float(self.y[i]) + oy, 0.0), ARENA_H)
+                    self.spawn(self.side[i], cid, ux, uy)
+                self.spawn_t[i] = self.spawn_pause[i]
 
     def _king_activation(self):
         for s, king in ((0, 0), (1, 3)):

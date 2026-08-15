@@ -56,6 +56,9 @@ class Card:
     death_slow: float = 0.0    # seconds of slow applied by the nova (B5)
     death_spawn_cid: int = -1  # card spawned on death (B5)
     death_spawn_count: int = 0
+    spawn_cid: int = -1        # periodic spawner: card per wave (B6)
+    spawn_count: int = 0       # units per wave
+    spawn_pause: float = 0.0   # seconds between waves
 
 
 _POOL = [

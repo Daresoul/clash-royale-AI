@@ -26,8 +26,9 @@ F = np.float32
 
 # float column indices into e[NCOL, B, MAX_E]
 (X, Y, HP, MAXHP, DMG, HSPD, RNG, SPD, CD, DEP, RT, LIFE, RAD,
- SIG, MASS, SPL, STUN, HSTUN, SLOWT, DDMG, DRAD, DSLOW) = range(22)
-NCOL = 22
+ SIG, MASS, SPL, STUN, HSTUN, SLOWT, DDMG, DRAD, DSLOW,
+ SPWT, SPWP) = range(24)
+NCOL = 24
 
 MAX_E = E.MAX_E
 NT = E.N_TOWERS
@@ -78,6 +79,8 @@ class BatchEngine:
         self.kami = np.zeros((B, MAX_E), dtype=bool)
         self.dspawn_cid = np.full((B, MAX_E), -1, dtype=np.int32)
         self.dspawn_n = np.zeros((B, MAX_E), dtype=np.int32)
+        self.spawn_cid = np.full((B, MAX_E), -1, dtype=np.int32)  # B6
+        self.spawn_n = np.zeros((B, MAX_E), dtype=np.int32)
 
         self.cycles = np.zeros((2, B, 8), dtype=np.int64)
         for b in range(B):
@@ -107,6 +110,8 @@ class BatchEngine:
         self.kami[b] = False
         self.dspawn_cid[b] = -1
         self.dspawn_n[b] = 0
+        self.spawn_cid[b] = -1
+        self.spawn_n[b] = 0
         for i, (tx, ty) in enumerate(E.TOWER_POS):
             tower = cards.TOWER_KING if i % 3 == 0 else cards.TOWER_PRINCESS
             s = 0 if i < 3 else 1
@@ -148,6 +153,10 @@ class BatchEngine:
         self.e[DSLOW, b, i] = F(stats.death_slow)
         self.dspawn_cid[b, i] = stats.death_spawn_cid
         self.dspawn_n[b, i] = stats.death_spawn_count
+        self.spawn_cid[b, i] = stats.spawn_cid
+        self.spawn_n[b, i] = stats.spawn_count
+        self.e[SPWP, b, i] = F(stats.spawn_pause)
+        self.e[SPWT, b, i] = F(stats.spawn_pause)  # first wave one pause in
         self.tgt[b, i] = -1
         self.fly[b, i] = stats.flying
         self.tair[b, i] = stats.targets_air
@@ -234,6 +243,7 @@ class BatchEngine:
 
         al = self.alive & act[:, None]
         self._timers(al)
+        self._spawners(al)
         self._king_activation(act)
         active_e = al & (self.e[DEP] <= 0.0)  # post-decrement, like engine.py
         self._retarget(active_e)
@@ -260,6 +270,28 @@ class BatchEngine:
         self.e[LIFE] = np.where(haslife, self.e[LIFE] - E.DT, self.e[LIFE])
         expired = haslife & (self.e[LIFE] <= 0.0)
         self.e[HP] = np.where(expired, F(0.0), self.e[HP])
+
+    def _spawners(self, al):
+        """B6 twin of engine.Engine._spawners: vectorised clock, scalar
+        wave emission in ascending (b, i) order (waves are rare)."""
+        active = (al & (self.e[DEP] <= 0.0) & (self.spawn_n > 0)
+                  & (self.e[STUN] <= 0.0))
+        if not active.any():
+            return
+        self.e[SPWT] = np.where(active, self.e[SPWT] - E.DT, self.e[SPWT])
+        due = active & (self.e[SPWT] <= 0.0)
+        if due.any():
+            for b, i in zip(*np.nonzero(due)):
+                b, i = int(b), int(i)
+                cid = int(self.spawn_cid[b, i])
+                for k in range(int(self.spawn_n[b, i])):
+                    ox, oy = E.FORMATION[k]
+                    ux = min(max(float(self.e[X, b, i]) + ox, 0.0),
+                             E.ARENA_W)
+                    uy = min(max(float(self.e[Y, b, i]) + oy, 0.0),
+                             E.ARENA_H)
+                    self.spawn_single(b, int(self.side[b, i]), cid, ux, uy)
+                self.e[SPWT, b, i] = self.e[SPWP, b, i]
 
     def _king_activation(self, act):
         for s, k in ((0, 0), (1, 3)):
