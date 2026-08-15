@@ -63,6 +63,7 @@ class BatchEngine:
         self.duration = np.zeros(B, dtype=np.float64)
         self.crowns = np.zeros((2, B), dtype=np.int64)
         self.elixir = np.full((2, B), E.ELIXIR_START, dtype=F)
+        self.deal_t = np.zeros((2, B, 4), dtype=F)  # F2
         self.king_active = np.zeros((2, B), dtype=bool)
         self.opened = np.zeros((2, 2, B), dtype=bool)  # [side][lane][b]
 
@@ -99,6 +100,7 @@ class BatchEngine:
         self.tick_counts[b] = 0
         self.crowns[:, b] = 0
         self.elixir[:, b] = E.ELIXIR_START
+        self.deal_t[:, b] = 0.0
         self.king_active[:, b] = False
         self.opened[:, :, b] = False
         self.alive[b] = False
@@ -206,6 +208,8 @@ class BatchEngine:
     def play_single(self, b, s, slot, ex, ey):
         if self.done[b]:
             return False
+        if self.deal_t[s, b, slot] > 0.0:  # F2: slot is empty mid-deal
+            return False
         cid = int(self.cycles[s, b, slot])
         card = cards.CARDS[cid]
         if self.elixir[s, b] < card.cost:
@@ -214,6 +218,9 @@ class BatchEngine:
             return False
         self.elixir[s, b] = self.elixir[s, b] - F(card.cost)
         self.cycles[s, b] = self.cycles[s, b][CYCLE_PERM[slot]]
+        self.deal_t[s, b, slot] = (E.DEAL_CD
+                                   if self.tick_counts[b] * 0.1 < 120.0
+                                   else E.DEAL_CD_FAST)
         if card.ctype == SPELL:
             self._cast_spell(b, s, card, F(ex), F(ey))
         else:
@@ -254,6 +261,9 @@ class BatchEngine:
         new_el = np.minimum(self.elixir + rate * E.ELIXIR_PER_TICK,
                             E.ELIXIR_CAP)
         self.elixir = np.where(act, new_el, self.elixir)
+        self.deal_t = np.where(act[None, :, None],
+                               np.maximum(self.deal_t - E.DT, F(0.0)),
+                               self.deal_t)
 
         al = self.alive & act[:, None]
         self._timers(al)

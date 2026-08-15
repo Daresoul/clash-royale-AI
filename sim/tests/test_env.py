@@ -18,8 +18,10 @@ def slot_cells(mask, slot):
 
 def cycle_fireball_into_slot0(env):
     for _ in range(3):
+        env.eng.deal_t[:] = 0.0  # F2: skip the deal wait
         env.eng.elixir[0] = 10.0
         assert env.eng.play(0, 0, 4.5, 8.0)
+    env.eng.deal_t[:] = 0.0
     env.eng.elixir[0] = 10.0
     assert env.eng.hand[0][0] == cards.CARD_BY_NAME["Fireball"].cid
 

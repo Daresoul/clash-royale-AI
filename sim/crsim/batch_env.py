@@ -79,7 +79,8 @@ class BatchCREnv:
         troop = self._troop_legal_cells(side)
         for slot in range(4):
             cid = eng.cycles[side, :, slot]
-            playable = act & (eng.elixir[side] >= _COST[cid])
+            playable = (act & (eng.elixir[side] >= _COST[cid])
+                        & (eng.deal_t[side, :, slot] <= 0.0))  # F2
             cells = np.where(_IS_SPELL[cid][:, None], True, troop)
             base = 1 + slot * CELLS
             mask[:, base:base + CELLS] = cells & playable[:, None]
@@ -137,7 +138,9 @@ class BatchCREnv:
         rows = np.arange(B)[:, None]
         cols = 14 + np.arange(4)[None, :] * cards.N_CARDS \
             + eng.cycles[side, :, :4]
-        out[rows, cols] = 1.0
+        # F2: a slot mid-deal reads as all zeros (writing 0.0 at the card's
+        # position is a no-op, so one masked scatter covers both cases)
+        out[rows, cols] = (eng.deal_t[side] <= 0.0).astype(F)
         out[np.arange(B),
             14 + 4 * cards.N_CARDS + eng.cycles[side, :, 4]] = 1.0
         return out

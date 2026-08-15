@@ -40,6 +40,9 @@ SLOW_FACTOR = F(0.7)    # movement while slowed (Ice Golem nova, -30%)
 ELIXIR_START = 5.0
 ELIXIR_CAP = F(10.0)
 ELIXIR_PER_TICK = F(0.1 / 2.8)
+# F2: Next->hand transfer time — the played slot sits EMPTY meanwhile
+DEAL_CD = F(2.0)        # normal elixir
+DEAL_CD_FAST = F(1.0)   # double elixir and above (x3 tier undocumented)
 
 MAX_E = 64
 N_TOWERS = 6
@@ -62,6 +65,7 @@ class Engine:
         self.winner = None
         self.crowns = [0, 0]
         self.elixir = np.full(2, ELIXIR_START, dtype=F)
+        self.deal_t = np.zeros((2, 4), dtype=F)  # F2: per-hand-slot deal timer
         self.king_active = [False, False]
         # lane openings from fallen princess towers: [side][0=left,1=right]
         # True means `side` may deploy troops in the enemy quarter on that lane
@@ -225,6 +229,8 @@ class Engine:
     def play(self, s, slot, ex, ey):
         if self.done:
             return False
+        if self.deal_t[s][slot] > 0.0:  # F2: slot is empty mid-deal
+            return False
         cid = self.cycle[s][slot]
         card = cards.CARDS[cid]
         if self.elixir[s] < card.cost:
@@ -233,6 +239,7 @@ class Engine:
             return False
         self.elixir[s] = self.elixir[s] - F(card.cost)
         self._cycle_play(s, slot)
+        self.deal_t[s][slot] = DEAL_CD if self.t < 120.0 else DEAL_CD_FAST
         if card.ctype == SPELL:
             self._cast_spell(s, card, F(ex), F(ey))
         else:
@@ -270,6 +277,7 @@ class Engine:
         # overtime (Nov-2019 rule — NOT the whole overtime)
         rate = 3 if self.t >= 240.0 else (2 if self.t >= 120.0 else 1)
         self.elixir = np.minimum(self.elixir + F(rate) * ELIXIR_PER_TICK, ELIXIR_CAP)
+        self.deal_t = np.maximum(self.deal_t - DT, F(0.0))  # F2
 
         self._timers()
         self._spawners()

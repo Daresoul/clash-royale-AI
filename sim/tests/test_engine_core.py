@@ -86,6 +86,7 @@ def test_played_card_returns_after_four_intervening_plays():
     deck = cards.DECK_HOG_CYCLE
     for _ in range(5):
         eng.elixir[0] = 10.0
+        eng.deal_t[:] = 0.0  # F2: skip the deal wait, cycle logic under test
         assert eng.play(0, 1, 4.5, 8.0)
     assert eng.hand[0][1] == deck[1]
 

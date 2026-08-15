@@ -88,6 +88,8 @@ class CREnv:
             return mask
         troop_cells = self._troop_legal_cells(side)
         for slot in range(4):
+            if eng.deal_t[side][slot] > 0.0:  # F2: slot empty mid-deal
+                continue
             card = cards.CARDS[eng.cycle[side][slot]]
             if eng.elixir[side] < card.cost:
                 continue
@@ -146,7 +148,8 @@ class CREnv:
         out[12] = eng.crowns[side] / 3.0
         out[13] = eng.crowns[opp] / 3.0
         for slot in range(4):
-            out[14 + slot * cards.N_CARDS + eng.cycle[side][slot]] = 1.0
+            if eng.deal_t[side][slot] <= 0.0:  # F2: empty slot = all zeros
+                out[14 + slot * cards.N_CARDS + eng.cycle[side][slot]] = 1.0
         out[14 + 4 * cards.N_CARDS + eng.cycle[side][4]] = 1.0
         return out
 

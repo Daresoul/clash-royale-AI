@@ -143,9 +143,11 @@ def test_spell_damage_to_towers_is_reduced():
     eng.elixir[0] = 10.0
     # cycle fireball (queue position 3) into the hand: three plays on slot 0
     for _ in range(3):
+        eng.deal_t[:] = 0.0  # F2: skip the deal wait, spell factor under test
         assert eng.play(0, 0, 4.5, 8.0)
         eng.elixir[0] = 10.0
     assert eng.hand[0][0] == FIREBALL
+    eng.deal_t[:] = 0.0
     assert eng.play(0, 0, 14.5, 25.5)  # onto s1 right princess tower
     expected = np.float32(3052) - np.float32(688) * np.float32(0.25)
     assert abs(eng.hp[5] - expected) < 0.5
