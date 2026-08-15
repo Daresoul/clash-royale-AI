@@ -248,6 +248,10 @@ class BatchEngine:
         al = self.alive & act[:, None]
         self._timers(al)
         self._spawners(al)
+        # recompute after _spawners: same-tick wave units must be visible
+        # to collision (engine.py reads live alive) — with the stale mask
+        # they collide in one engine and not the other on their spawn tick
+        al = self.alive & act[:, None]
         self._king_activation(act)
         active_e = al & (self.e[DEP] <= 0.0)  # post-decrement, like engine.py
         self._retarget(active_e)

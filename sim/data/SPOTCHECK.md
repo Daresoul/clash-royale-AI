@@ -67,13 +67,13 @@ cards.py keeps v1-pragmatic ranges/bodies until B8 converts both.
 
 | Card | HP | Dmg | HS | Range | Speed | Count | Mechanics |
 |---|---|---|---|---|---|---|---|
-| Spear Goblins | 133 | 81 | **1.6** (4/8/2026) | 5.0 | 120 | x3 | plain ranged |
-| Barbarians | 691 | 191 | **1.4** (2/3/2026) | melee | 60 | x5 | plain melee; +3% & +4% HP 2026 |
-| Bomber | 304 | 225 | 1.8 | 4.5 | 60 | x1 | splash 1.5, ground-only |
-| Goblin Hut | 1228 | — | — | — | — | — | **DRIP: 1 SpearGob / 2.2s** (dump's 3-wave/10s is the old 2022 hut!), 30s life, death spawn 1 |
-| Goblin Cage | 780 | — | — | — | — | — | 20s life, death -> Goblin Brawler 1080hp/337dmg (~1.1s HS; speed from dump at entry) |
-| Tombstone | 529 | — | — | — | — | — | 2x Skeleton / **3.5s** (dump + evo-arithmetic agree; infobox says 4s — flagged), 30s life, death 4x Skeleton |
-| Battle Ram | 967 | 286 (charge 573) | 1.3 post-charge? | melee 0.5 | 60->120 charging | x1 | charge range 3.5, bldg-only, death 2x Barbarian |
+| Spear Goblins | 133 | 81 | **1.6** (4/8/2026) | 5.0 | 120 | x3 | plain ranged, first-hit 0.5 |
+| Barbarians | **716** (4/8/2026 +4%; wiki table lagged the notes) | 191 | **1.4** (2/3/2026) | melee | 60 | x5 | plain melee, star-of-5 formation |
+| Bomber | 304 | 225 | 1.8 | 4.5 | 60 | x1 | splash 1.5, ground-only (targeting AND aoe), no min range |
+| Goblin Hut | **1180** (24/10/2025 -4%) | — | — | — | — | — | **REACTIVE since May 2025**: dormant, 6-tile gate, 1 SpearGob/2.2s only while enemy in radius; decays while dormant; 30s life; death spawn 1 |
+| Goblin Cage | 780 | — | — | — | — | — | 20s life, no attack; death -> Goblin Brawler 1080hp/337dmg/1.1s/Fast/ground-only/mass 2/deploy 0.5 |
+| Tombstone | 529 | — | — | — | — | — | 2x Skeleton / **3.5s RESOLVED** (the 4s infobox is the HERO Tombstone variant), 30s life, death 4x Skeleton |
+| Battle Ram | 967 | 286 (charged slam 573) | KAMIKAZE (one slam, breaks) | melee | 60->120 after **3.0 tiles** (wiki 3.5 is pre-2023) | x1 | bldg-only; stun/knockback resets charge, slow doesn't; death 2x Barbarian (0.6t apart, 1.0s deploy) |
 
 Corrections applied to shipped cards from this sweep:
 - **Ice Golem death slow duration = 2.0s** (wiki infobox: radius 2,

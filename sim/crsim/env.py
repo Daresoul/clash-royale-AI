@@ -132,7 +132,7 @@ class CREnv:
         eng = self.eng
         opp = 1 - side
         out = np.zeros(N_SCALAR, dtype=F)
-        rate = 3 if eng.overtime else (2 if eng.t >= 120.0 else 1)
+        rate = 3 if eng.t >= 240.0 else (2 if eng.t >= 120.0 else 1)
         out[0] = eng.elixir[side] / 10.0
         out[1] = eng.elixir[opp] / 10.0  # exact in sim; noisy at deployment
         out[2] = rate / 3.0
@@ -173,7 +173,7 @@ class CREnv:
                 break
             pre = eng.elixir.copy()
             next_t = (eng.tick_count + 1) * 0.1
-            rate = 3 if eng.overtime else (2 if next_t >= 120.0 else 1)
+            rate = 3 if next_t >= 240.0 else (2 if next_t >= 120.0 else 1)
             eng.tick()
             # 1e-6 swallows float32 rounding so "no leak" is exactly zero
             leak += np.maximum(0.0, F(rate) * E.ELIXIR_PER_TICK

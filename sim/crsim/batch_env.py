@@ -120,7 +120,7 @@ class BatchCREnv:
         opp = 1 - side
         out = np.zeros((B, N_SCALAR), dtype=F)
         t = eng.tick_counts * 0.1
-        rate = np.where(eng.overtime, 3, np.where(t >= 120.0, 2, 1))
+        rate = np.where(t >= 240.0, 3, np.where(t >= 120.0, 2, 1))
         out[:, 0] = eng.elixir[side] / 10.0
         out[:, 1] = eng.elixir[opp] / 10.0  # exact in sim; noisy at deployment
         out[:, 2] = rate / 3.0
@@ -168,7 +168,7 @@ class BatchCREnv:
             active = ~eng.done
             pre = eng.elixir.copy()
             t_next = (eng.tick_counts + 1) * 0.1
-            rate = np.where(eng.overtime, F(3.0),
+            rate = np.where(t_next >= 240.0, F(3.0),
                             np.where(t_next >= 120.0, F(2.0), F(1.0)))
             eng.tick()
             # 1e-6 swallows float32 rounding so "no leak" is exactly zero
