@@ -62,7 +62,7 @@ def test_ice_spirit_kamikaze_dies_and_freezes():
     s = eng.spawn(0, ICE_SPIRIT, 9.0, 12.0)
     k = eng.spawn(1, KNIGHT, 9.0, 14.0)      # 2.0 tiles: inside jump range
     eng.dep[s] = eng.dep[k] = 0.0
-    tick(eng, 1)                             # spirit attacks immediately
+    tick(eng, 4)                             # windup 0.2s, then it attacks
     assert not eng.alive[s], "kamikaze: the spirit dies on its attack"
     assert abs(float(eng.hp[k]) - (1766 - 110)) < 0.5
     y0 = float(eng.y[k])
@@ -77,7 +77,7 @@ def test_ice_spirit_hits_air():
     s = eng.spawn(0, ICE_SPIRIT, 9.0, 12.0)
     m = eng.spawn(1, MINIONS, 9.0, 13.5)
     eng.dep[s] = eng.dep[m] = 0.0
-    tick(eng, 1)
+    tick(eng, 4)
     assert eng.hp[m] < eng.max_hp[m], "Ice Spirit targets air now"
     assert not eng.alive[s]
 
@@ -89,20 +89,11 @@ def test_ice_spirit_splash_covers_a_pack():
     eng.dep[s] = 0.0
     for i in pack:
         eng.dep[i] = 0.0
-    tick(eng, 1)
+    tick(eng, 4)
     assert all(not eng.alive[i] for i in pack), \
         "110 splash kills all three 81-hp skeletons in the 1.5 radius"
 
 
-def test_cooldown_still_ticks_while_stunned():
-    """v1 rule: stun blocks the swing, it does not reset the cycle."""
-    eng = make_engine()
-    a = eng.spawn(0, KNIGHT, 9.0, 12.0)
-    b = eng.spawn(1, KNIGHT, 9.0, 13.0)
-    eng.dep[a] = eng.dep[b] = 0.0
-    tick(eng, 1)                             # both swing once, cd = 1.2
-    hp_a1 = float(eng.hp[a])
-    eng._cast_spell(0, ZAP, np.float32(9.0), np.float32(13.0))
-    tick(eng, 12)                            # b's cd expires during stun
-    assert float(eng.hp[a]) < hp_a1, \
-        "once stun ends, b swings on its (already expired) cooldown"
+# NOTE: the original v1 rule "cooldown keeps ticking while stunned" was
+# replaced by F7 (stun FREEZES the attack cycle, wiki-verified) — the new
+# semantics are pinned by test_timing_f34.test_stun_pauses_attack_cycle.

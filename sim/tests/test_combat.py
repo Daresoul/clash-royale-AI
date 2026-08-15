@@ -56,7 +56,7 @@ def test_ranged_unit_attacks_from_range():
     eng = make_engine()
     m = eng.spawn(0, MUSKETEER, 9.0, 9.0)
     k = eng.spawn(1, KNIGHT, 9.0, 13.0)  # 4 tiles away, musketeer range 6
-    run_ticks(eng, 15)
+    run_ticks(eng, 22)  # deploy 1s + F4 windup 0.7s + swing
     assert eng.hp[k] < eng.max_hp[k]
     assert abs(eng.x[m] - 9.0) < 1e-5 and abs(eng.y[m] - 9.0) < 1e-5  # never moved
 

@@ -67,7 +67,7 @@ def test_valkyrie_splash_does_not_hit_friendlies():
     s = eng.spawn(1, SKELETONS, 9.0, 14.0)   # 1.0 from valk: in reach
     f = eng.spawn(0, KNIGHT, 8.0, 14.0)      # 1.0 from target: in the circle
     eng.dep[v] = eng.dep[s] = eng.dep[f] = 0.0
-    tick(eng, 1)                             # scan + one swing, same tick
+    tick(eng, 3)                             # scan + windup 0.1s + swing
     assert not eng.alive[s] or eng.hp[s] < eng.max_hp[s]  # splash landed
     assert eng.hp[f] == eng.max_hp[f], \
         "friendly inside the splash circle must not take damage"

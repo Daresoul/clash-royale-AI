@@ -27,8 +27,8 @@ F = np.float32
 # float column indices into e[NCOL, B, MAX_E]
 (X, Y, HP, MAXHP, DMG, HSPD, RNG, SPD, CD, DEP, RT, LIFE, RAD,
  SIG, MASS, SPL, STUN, HSTUN, SLOWT, DDMG, DRAD, DSLOW,
- SPWT, SPWP, DECAY) = range(25)
-NCOL = 25
+ SPWT, SPWP, DECAY, FHIT) = range(26)
+NCOL = 26
 
 MAX_E = E.MAX_E
 NT = E.N_TOWERS
@@ -81,6 +81,8 @@ class BatchEngine:
         self.dspawn_n = np.zeros((B, MAX_E), dtype=np.int32)
         self.spawn_cid = np.full((B, MAX_E), -1, dtype=np.int32)  # B6
         self.spawn_n = np.zeros((B, MAX_E), dtype=np.int32)
+        self.inrng = np.zeros((B, MAX_E), dtype=bool)   # F4
+        self.jump = np.zeros((B, MAX_E), dtype=bool)    # F6
 
         self.cycles = np.zeros((2, B, 8), dtype=np.int64)
         for b in range(B):
@@ -112,6 +114,8 @@ class BatchEngine:
         self.dspawn_n[b] = 0
         self.spawn_cid[b] = -1
         self.spawn_n[b] = 0
+        self.inrng[b] = False
+        self.jump[b] = False
         for i, (tx, ty) in enumerate(E.TOWER_POS):
             tower = cards.TOWER_KING if i % 3 == 0 else cards.TOWER_PRINCESS
             s = 0 if i < 3 else 1
@@ -159,6 +163,9 @@ class BatchEngine:
         self.spawn_n[b, i] = stats.spawn_count
         self.e[SPWP, b, i] = F(stats.spawn_pause)
         self.e[SPWT, b, i] = F(stats.spawn_pause)  # first wave one pause in
+        self.e[FHIT, b, i] = F(stats.first_hit)
+        self.inrng[b, i] = False
+        self.jump[b, i] = stats.jumps_river
         self.tgt[b, i] = -1
         self.fly[b, i] = stats.flying
         self.tair[b, i] = stats.targets_air
@@ -273,7 +280,10 @@ class BatchEngine:
         deploying = al & (self.e[DEP] > 0.0)
         self.e[DEP] = np.where(deploying, self.e[DEP] - E.DT, self.e[DEP])
         ticking = al & ~deploying
-        self.e[CD] = np.where(ticking, self.e[CD] - E.DT, self.e[CD])
+        # F7: stun freezes the attack cycle (post-decrement stun state,
+        # matching engine.py's gate order)
+        cd_ticks = ticking & (self.e[STUN] <= 0.0)
+        self.e[CD] = np.where(cd_ticks, self.e[CD] - E.DT, self.e[CD])
         haslife = ticking & (self.e[LIFE] > 0.0)
         self.e[LIFE] = np.where(haslife, self.e[LIFE] - E.DT, self.e[LIFE])
         # continuous building decay (engine.py order: decay then backstop)
@@ -304,9 +314,14 @@ class BatchEngine:
                     self.spawn_single(b, int(self.side[b, i]), cid, ux, uy)
                 self.e[SPWT, b, i] = self.e[SPWP, b, i]
 
+    KING_DRAW = F(4.0)  # F3, mirrors engine.Engine.KING_DRAW
+
     def _king_activation(self, act):
         for s, k in ((0, 0), (1, 3)):
             damaged = self.e[HP, :, k] < self.e[MAXHP, :, k]
+            newly = damaged & act & ~self.king_active[s]
+            self.e[CD, :, k] = np.where(newly, self.KING_DRAW,
+                                        self.e[CD, :, k])
             self.king_active[s] |= damaged & act
 
     def _hi(self):
@@ -387,7 +402,8 @@ class BatchEngine:
             return
         tx = self._gather_target(x)
         ty = self._gather_target(y)
-        crossing = ~self.fly & ((y < E.RIVER_Y) != (ty < E.RIVER_Y))
+        crossing = (~self.fly & ~self.jump  # F6: jumpers go straight
+                    & ((y < E.RIVER_Y) != (ty < E.RIVER_Y)))
         dl = np.abs(x - E.BRIDGES[0])
         dr = np.abs(x - E.BRIDGES[1])
         bx = np.where(dl <= dr, E.BRIDGES[0], E.BRIDGES[1])
@@ -448,18 +464,23 @@ class BatchEngine:
 
     def _attacks(self, active_e):
         t_alive = self._gather_target(self.alive) & (self.tgt >= 0)
+        x, y = self.e[X], self.e[Y]
+        dxa = self._gather_target(x) - x
+        dya = self._gather_target(y) - y
+        reach = self.e[RNG] + E.ATK_EPS
+        in_range = active_e & t_alive & (dxa * dxa + dya * dya
+                                         <= reach * reach)
+        # F4: windup on range entry (engine.py order: bump, then gates)
+        bump = in_range & ~self.inrng
+        self.e[CD] = np.where(bump, np.maximum(self.e[CD], self.e[FHIT]),
+                              self.e[CD])
+        self.inrng = np.where(active_e, in_range, self.inrng)
         can = (active_e & (self.e[CD] <= 0.0) & t_alive
                & (self.e[STUN] <= 0.0))
         # inactive kings do not attack
         can[:, 0] &= self.king_active[0]
         can[:, 3] &= self.king_active[1]
-        if not can.any():
-            return
-        x, y = self.e[X], self.e[Y]
-        dxa = self._gather_target(x) - x
-        dya = self._gather_target(y) - y
-        reach = self.e[RNG] + E.ATK_EPS
-        hit = can & (dxa * dxa + dya * dya <= reach * reach)
+        hit = can & in_range
         if not hit.any():
             return
         # victim matrix V[b, i, k]: single-target attackers hit k == tgt_i;
@@ -516,6 +537,10 @@ class BatchEngine:
                 self.crowns[1 - owner][m] += 1
                 lane = 0 if i % 3 == 1 else 1
                 self.opened[1 - owner, lane][m] = True
+                k = 0 if owner == 0 else 3
+                newly = m & ~self.king_active[owner]
+                self.e[CD, :, k] = np.where(newly, self.KING_DRAW,
+                                            self.e[CD, :, k])
                 self.king_active[owner][m] = True
         # B5 death effects: rare events, so this is engine.py's scalar
         # float32 loop verbatim — bit-exactness by construction

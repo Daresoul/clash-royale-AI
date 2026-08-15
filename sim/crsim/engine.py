@@ -92,6 +92,9 @@ class Engine:
         self.hitstun = np.zeros(MAX_E, dtype=F)   # stun this unit applies
         self.kami = np.zeros(MAX_E, dtype=bool)
         self.slow_t = np.zeros(MAX_E, dtype=F)    # remaining slow (B5)
+        self.fhit = np.zeros(MAX_E, dtype=F)      # F4 windup on range entry
+        self.inrng = np.zeros(MAX_E, dtype=bool)  # was in range last pass
+        self.jump = np.zeros(MAX_E, dtype=bool)   # F6 river jumpers
         self.ddmg = np.zeros(MAX_E, dtype=F)      # death nova damage
         self.drad = np.zeros(MAX_E, dtype=F)
         self.dslow = np.zeros(MAX_E, dtype=F)
@@ -168,6 +171,9 @@ class Engine:
         self.hitstun[i] = F(stats.stun)
         self.kami[i] = stats.kamikaze
         self.slow_t[i] = F(0.0)
+        self.fhit[i] = F(stats.first_hit)
+        self.inrng[i] = False
+        self.jump[i] = stats.jumps_river
         self.ddmg[i] = F(stats.death_dmg)
         self.drad[i] = F(stats.death_radius)
         self.dslow[i] = F(stats.death_slow)
@@ -286,7 +292,8 @@ class Engine:
             if self.dep[i] > 0.0:
                 self.dep[i] = self.dep[i] - DT
                 continue
-            self.cd[i] = self.cd[i] - DT
+            if self.stun_t[i] <= 0.0:  # F7: stun FREEZES the attack cycle
+                self.cd[i] = self.cd[i] - DT
             if self.life[i] > 0.0:
                 self.life[i] = self.life[i] - DT
                 # buildings decay continuously (hp/lifetime per second),
@@ -315,10 +322,19 @@ class Engine:
                     self.spawn(self.side[i], cid, ux, uy)
                 self.spawn_t[i] = self.spawn_pause[i]
 
+    KING_DRAW = F(4.0)  # F3: trigger -> first shot (3.3 aim + 0.7 shot)
+
+    def _activate_king(self, s):
+        """One-way flip; the 4s cannon-draw delay is loaded into the
+        king's cooldown exactly once (F3)."""
+        if not self.king_active[s]:
+            self.king_active[s] = True
+            self.cd[0 if s == 0 else 3] = self.KING_DRAW
+
     def _king_activation(self):
         for s, king in ((0, 0), (1, 3)):
-            if not self.king_active[s] and self.hp[king] < self.max_hp[king]:
-                self.king_active[s] = True
+            if self.hp[king] < self.max_hp[king]:
+                self._activate_king(s)
 
     def _select_target(self, i):
         """Nearest valid enemy; entity index is the tie-break (README §5).
@@ -406,7 +422,8 @@ class Engine:
             if j < 0 or not self.alive[j]:
                 continue  # hold position until the next retarget (README §5)
             tx, ty = x0[j], y0[j]
-            crossing = (not self.fly[i]) and ((self.y[i] < RIVER_Y) != (ty < RIVER_Y))
+            crossing = ((not self.fly[i]) and (not self.jump[i])  # F6
+                        and ((self.y[i] < RIVER_Y) != (ty < RIVER_Y)))
             if crossing:
                 dl = abs(self.x[i] - BRIDGES[0])
                 dr = abs(self.x[i] - BRIDGES[1])
@@ -481,19 +498,28 @@ class Engine:
         # movement; found the hard way by the batch_env oracle test).
         stun0 = self.stun_t.copy()
         for i in range(MAX_E):
-            if not self.alive[i] or self.dep[i] > 0.0 or self.cd[i] > 0.0:
+            if not self.alive[i] or self.dep[i] > 0.0:
+                continue
+            j = self.tgt[i]
+            in_range = False
+            if j >= 0 and self.alive[j]:
+                dx = self.x[j] - self.x[i]
+                dy = self.y[j] - self.y[i]
+                reach = self.rng_[i] + ATK_EPS
+                in_range = dx * dx + dy * dy <= reach * reach
+            # F4: entering attack range imposes the per-card windup
+            # (first_hit = hit_speed - load_time; preload persists while
+            # already engaged, so no re-windup on in-range retargets)
+            if in_range and not self.inrng[i]:
+                self.cd[i] = max(self.cd[i], self.fhit[i])
+            self.inrng[i] = in_range
+            if self.cd[i] > 0.0:
                 continue
             if stun0[i] > 0.0:  # B2: stunned units cannot swing
                 continue
             if i in (0, 3) and not self.king_active[self.side[i]]:
                 continue
-            j = self.tgt[i]
-            if j < 0 or not self.alive[j]:
-                continue
-            dx = self.x[j] - self.x[i]
-            dy = self.y[j] - self.y[i]
-            reach = self.rng_[i] + ATK_EPS
-            if dx * dx + dy * dy <= reach * reach:
+            if in_range:
                 if self.splash[i] > 0.0:
                     # B1: area damage centered on the TARGET's position.
                     # Victims: every legal enemy in the circle (air only if
@@ -576,7 +602,7 @@ class Engine:
             self.crowns[1 - owner] += 1
             lane = 0 if i % 3 == 1 else 1
             self.opened[1 - owner][lane] = True
-            self.king_active[owner] = True
+            self._activate_king(owner)
 
     def _end_check(self):
         if self.crowns[0] >= 3 or self.crowns[1] >= 3:
