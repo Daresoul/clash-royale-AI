@@ -34,6 +34,7 @@ GRID_H = 16
 RETARGET_PERIOD = F(0.3)
 ATK_EPS = F(0.05)
 COLLIDE_RELAX = F(0.8)  # fraction of overlap resolved per tick (soft push)
+SLOW_FACTOR = F(0.7)    # movement while slowed (Ice Golem nova, -30%)
 # sight ranges and spell crown-tower factors are per-card (cards.py) since A2
 
 ELIXIR_START = 5.0
@@ -89,6 +90,12 @@ class Engine:
         self.stun_t = np.zeros(MAX_E, dtype=F)    # remaining stun/freeze
         self.hitstun = np.zeros(MAX_E, dtype=F)   # stun this unit applies
         self.kami = np.zeros(MAX_E, dtype=bool)
+        self.slow_t = np.zeros(MAX_E, dtype=F)    # remaining slow (B5)
+        self.ddmg = np.zeros(MAX_E, dtype=F)      # death nova damage
+        self.drad = np.zeros(MAX_E, dtype=F)
+        self.dslow = np.zeros(MAX_E, dtype=F)
+        self.dspawn_cid = np.full(MAX_E, -1, dtype=np.int32)
+        self.dspawn_n = np.zeros(MAX_E, dtype=np.int32)
         self.tgt = np.full(MAX_E, -1, dtype=np.int32)
         self.fly = np.zeros(MAX_E, dtype=bool)
         self.tair = np.zeros(MAX_E, dtype=bool)
@@ -153,6 +160,12 @@ class Engine:
         self.stun_t[i] = F(0.0)
         self.hitstun[i] = F(stats.stun)
         self.kami[i] = stats.kamikaze
+        self.slow_t[i] = F(0.0)
+        self.ddmg[i] = F(stats.death_dmg)
+        self.drad[i] = F(stats.death_radius)
+        self.dslow[i] = F(stats.death_slow)
+        self.dspawn_cid[i] = stats.death_spawn_cid
+        self.dspawn_n[i] = stats.death_spawn_count
         self.tgt[i] = -1
         self.fly[i] = stats.flying
         self.tair[i] = stats.targets_air
@@ -254,6 +267,8 @@ class Engine:
                 # clamp at 0: a negative epsilon here would diverge from
                 # batch.py, whose maximum.at clamps dormant timers to 0
                 self.stun_t[i] = max(self.stun_t[i] - DT, F(0.0))
+            if self.slow_t[i] > 0.0:  # same clamp convention as stun
+                self.slow_t[i] = max(self.slow_t[i] - DT, F(0.0))
             if self.dep[i] > 0.0:
                 self.dep[i] = self.dep[i] - DT
                 continue
@@ -370,7 +385,9 @@ class Engine:
             dx = wx - self.x[i]
             dy = wy - self.y[i]
             d = np.sqrt(dx * dx + dy * dy)
-            step = np.minimum(self.spd[i] * DT, d - stop)
+            sp = self.spd[i] * SLOW_FACTOR if self.slow_t[i] > 0.0 \
+                else self.spd[i]
+            step = np.minimum(sp * DT, d - stop)
             if d > F(1e-6) and step > 0.0:
                 self.x[i] = self.x[i] + dx / d * step
                 self.y[i] = self.y[i] + dy / d * step
@@ -475,11 +492,44 @@ class Engine:
     # --- bookkeeping --------------------------------------------------------
 
     def _deaths(self):
-        for i in range(MAX_E):
-            if self.alive[i] and self.hp[i] <= 0.0:
-                self.alive[i] = False
-                if i < N_TOWERS:
-                    self._tower_fell(i)
+        """Jacobi death pass (B5): the dead set is snapshotted first, death
+        effects (tower bookkeeping, novas, spawns) run for every dead
+        entity in ascending order, and only then are the slots cleared.
+        Consequences both engines rely on: units nova'd below 0 hp die on
+        the NEXT pass (no same-tick chains), and death spawns never
+        allocate a slot freed this same pass. batch.py runs this exact
+        loop per dead entity — deaths are rare, so scalar float32 ops
+        keep the two engines bit-identical for free."""
+        dead = [i for i in range(MAX_E)
+                if self.alive[i] and self.hp[i] <= 0.0]
+        for i in dead:
+            if i < N_TOWERS:
+                self._tower_fell(i)
+            self._death_effects(i)
+        for i in dead:
+            self.alive[i] = False
+
+    def _death_effects(self, i):
+        if self.ddmg[i] > 0.0:
+            r2 = self.drad[i] * self.drad[i]
+            for k in range(MAX_E):
+                if not self.alive[k] or self.side[k] == self.side[i]:
+                    continue
+                ddx = self.x[k] - self.x[i]
+                ddy = self.y[k] - self.y[i]
+                if ddx * ddx + ddy * ddy <= r2:  # novas hit air too
+                    self.hp[k] = self.hp[k] - self.ddmg[i]
+                    if self.dslow[i] > 0.0:
+                        self.slow_t[k] = max(self.slow_t[k], self.dslow[i])
+        n = int(self.dspawn_n[i])
+        if n > 0:
+            cid = int(self.dspawn_cid[i])
+            stats = cards.CARDS[cid]
+            for k in range(n):
+                ox, oy = FORMATION[k]
+                ux = min(max(float(self.x[i]) + ox, 0.0), ARENA_W)
+                uy = min(max(float(self.y[i]) + oy, 0.0), ARENA_H)
+                self.spawn(self.side[i], cid, ux, uy)
 
     def _tower_fell(self, i):
         owner = 0 if i < 3 else 1

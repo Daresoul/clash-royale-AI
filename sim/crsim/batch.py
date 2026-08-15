@@ -26,8 +26,8 @@ F = np.float32
 
 # float column indices into e[NCOL, B, MAX_E]
 (X, Y, HP, MAXHP, DMG, HSPD, RNG, SPD, CD, DEP, RT, LIFE, RAD,
- SIG, MASS, SPL, STUN, HSTUN) = range(18)
-NCOL = 18
+ SIG, MASS, SPL, STUN, HSTUN, SLOWT, DDMG, DRAD, DSLOW) = range(22)
+NCOL = 22
 
 MAX_E = E.MAX_E
 NT = E.N_TOWERS
@@ -76,6 +76,8 @@ class BatchEngine:
         self.bldg = np.zeros((B, MAX_E), dtype=bool)
         self.bonly = np.zeros((B, MAX_E), dtype=bool)
         self.kami = np.zeros((B, MAX_E), dtype=bool)
+        self.dspawn_cid = np.full((B, MAX_E), -1, dtype=np.int32)
+        self.dspawn_n = np.zeros((B, MAX_E), dtype=np.int32)
 
         self.cycles = np.zeros((2, B, 8), dtype=np.int64)
         for b in range(B):
@@ -103,6 +105,8 @@ class BatchEngine:
         self.bldg[b] = False
         self.bonly[b] = False
         self.kami[b] = False
+        self.dspawn_cid[b] = -1
+        self.dspawn_n[b] = 0
         for i, (tx, ty) in enumerate(E.TOWER_POS):
             tower = cards.TOWER_KING if i % 3 == 0 else cards.TOWER_PRINCESS
             s = 0 if i < 3 else 1
@@ -138,6 +142,12 @@ class BatchEngine:
         self.e[STUN, b, i] = F(0.0)
         self.e[HSTUN, b, i] = F(stats.stun)
         self.kami[b, i] = stats.kamikaze
+        self.e[SLOWT, b, i] = F(0.0)
+        self.e[DDMG, b, i] = F(stats.death_dmg)
+        self.e[DRAD, b, i] = F(stats.death_radius)
+        self.e[DSLOW, b, i] = F(stats.death_slow)
+        self.dspawn_cid[b, i] = stats.death_spawn_cid
+        self.dspawn_n[b, i] = stats.death_spawn_count
         self.tgt[b, i] = -1
         self.fly[b, i] = stats.flying
         self.tair[b, i] = stats.targets_air
@@ -239,6 +249,9 @@ class BatchEngine:
         # (engine.py clamps identically — state must match bit-exactly)
         self.e[STUN] = np.where(
             stunned, np.maximum(self.e[STUN] - E.DT, F(0.0)), self.e[STUN])
+        slowed = al & (self.e[SLOWT] > 0.0)  # same clamp convention
+        self.e[SLOWT] = np.where(
+            slowed, np.maximum(self.e[SLOWT] - E.DT, F(0.0)), self.e[SLOWT])
         deploying = al & (self.e[DEP] > 0.0)
         self.e[DEP] = np.where(deploying, self.e[DEP] - E.DT, self.e[DEP])
         ticking = al & ~deploying
@@ -345,7 +358,9 @@ class BatchEngine:
         dxm = wx - x
         dym = wy - y
         d = np.sqrt(dxm * dxm + dym * dym)
-        step = np.minimum(self.e[SPD] * E.DT, d - stop)
+        sp = np.where(self.e[SLOWT] > 0.0, self.e[SPD] * E.SLOW_FACTOR,
+                      self.e[SPD])
+        step = np.minimum(sp * E.DT, d - stop)
         ok = moving & (d > F(1e-6)) & (step > 0.0)
         d_safe = np.where(d > F(1e-6), d, F(1.0))
         self.e[X] = np.where(ok, x + dxm / d_safe * step, x)
@@ -442,6 +457,10 @@ class BatchEngine:
             self.e[HP] = np.where(kami_hit, F(0.0), self.e[HP])
 
     def _deaths(self, act):
+        # Jacobi death pass, mirroring engine.Engine._deaths: dead set
+        # snapshotted, effects run for every dead entity ascending, slots
+        # cleared last (nova'd units die next pass; spawns never reuse a
+        # slot freed this pass)
         dead = self.alive & act[:, None] & (self.e[HP] <= 0.0)
         for i in range(NT):  # ascending, same bookkeeping order as engine.py
             m = dead[:, i]
@@ -455,7 +474,36 @@ class BatchEngine:
                 lane = 0 if i % 3 == 1 else 1
                 self.opened[1 - owner, lane][m] = True
                 self.king_active[owner][m] = True
+        # B5 death effects: rare events, so this is engine.py's scalar
+        # float32 loop verbatim — bit-exactness by construction
+        fx = dead & ((self.e[DDMG] > 0.0) | (self.dspawn_n > 0))
+        if fx.any():
+            for b, i in zip(*np.nonzero(fx)):
+                self._death_effects(int(b), int(i))
         self.alive &= ~dead
+
+    def _death_effects(self, b, i):
+        """Scalar twin of engine.Engine._death_effects."""
+        if self.e[DDMG, b, i] > 0.0:
+            r2 = self.e[DRAD, b, i] * self.e[DRAD, b, i]
+            for k in range(MAX_E):
+                if not self.alive[b, k] or self.side[b, k] == self.side[b, i]:
+                    continue
+                ddx = self.e[X, b, k] - self.e[X, b, i]
+                ddy = self.e[Y, b, k] - self.e[Y, b, i]
+                if ddx * ddx + ddy * ddy <= r2:  # novas hit air too
+                    self.e[HP, b, k] = self.e[HP, b, k] - self.e[DDMG, b, i]
+                    if self.e[DSLOW, b, i] > 0.0:
+                        self.e[SLOWT, b, k] = max(self.e[SLOWT, b, k],
+                                                  self.e[DSLOW, b, i])
+        n = int(self.dspawn_n[b, i])
+        if n > 0:
+            cid = int(self.dspawn_cid[b, i])
+            for k in range(n):
+                ox, oy = E.FORMATION[k]
+                ux = min(max(float(self.e[X, b, i]) + ox, 0.0), E.ARENA_W)
+                uy = min(max(float(self.e[Y, b, i]) + oy, 0.0), E.ARENA_H)
+                self.spawn_single(b, int(self.side[b, i]), cid, ux, uy)
 
     def _end_check(self, act):
         t = self.tick_counts * 0.1

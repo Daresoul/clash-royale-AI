@@ -51,6 +51,11 @@ class Card:
     crown_factor: float = 1.0  # spells: crown-tower damage multiplier
     stun: float = 0.0          # seconds of stun/freeze applied to victims (B2)
     kamikaze: bool = False     # dies on its own attack (Ice Spirit) (B2)
+    death_dmg: float = 0.0     # nova damage on death (B5)
+    death_radius: float = 0.0  # nova radius, tiles (B5)
+    death_slow: float = 0.0    # seconds of slow applied by the nova (B5)
+    death_spawn_cid: int = -1  # card spawned on death (B5)
+    death_spawn_count: int = 0
 
 
 _POOL = [
@@ -68,9 +73,10 @@ _POOL = [
     Card(4, "Ice Spirit", 1, TROOP, hp=215, dmg=110, hitspeed=2.5, range=2.5,
          speed=2.0, targets_air=True, body=0.3, sight=5.5, mass=1,
          load_time=0.1, splash=1.5, stun=1.1, kamikaze=True),
+    # B5: death nova 84 in radius 2.0 (hits air) + 1.5s slow (-30%)
     Card(5, "Ice Golem", 2, TROOP, hp=1315, dmg=84, hitspeed=2.5, range=1.0,
          speed=0.75, building_only=True, body=0.5, sight=7.0, mass=6,
-         load_time=1.5),
+         load_time=1.5, death_dmg=84, death_radius=2.0, death_slow=1.5),
     Card(6, "Musketeer", 4, TROOP, hp=721, dmg=217, hitspeed=1.0, range=6.0,
          speed=1.0, targets_air=True, body=0.45, sight=6.0, mass=5,
          load_time=0.2),
