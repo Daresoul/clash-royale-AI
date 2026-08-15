@@ -26,8 +26,8 @@ F = np.float32
 
 # float column indices into e[NCOL, B, MAX_E]
 (X, Y, HP, MAXHP, DMG, HSPD, RNG, SPD, CD, DEP, RT, LIFE, RAD,
- SIG, MASS, SPL) = range(16)
-NCOL = 16
+ SIG, MASS, SPL, STUN, HSTUN) = range(18)
+NCOL = 18
 
 MAX_E = E.MAX_E
 NT = E.N_TOWERS
@@ -75,6 +75,7 @@ class BatchEngine:
         self.tair = np.zeros((B, MAX_E), dtype=bool)
         self.bldg = np.zeros((B, MAX_E), dtype=bool)
         self.bonly = np.zeros((B, MAX_E), dtype=bool)
+        self.kami = np.zeros((B, MAX_E), dtype=bool)
 
         self.cycles = np.zeros((2, B, 8), dtype=np.int64)
         for b in range(B):
@@ -101,6 +102,7 @@ class BatchEngine:
         self.tair[b] = False
         self.bldg[b] = False
         self.bonly[b] = False
+        self.kami[b] = False
         for i, (tx, ty) in enumerate(E.TOWER_POS):
             tower = cards.TOWER_KING if i % 3 == 0 else cards.TOWER_PRINCESS
             s = 0 if i < 3 else 1
@@ -133,6 +135,9 @@ class BatchEngine:
         self.e[SIG, b, i] = F(stats.sight)
         self.e[MASS, b, i] = F(stats.mass)
         self.e[SPL, b, i] = F(stats.splash)
+        self.e[STUN, b, i] = F(0.0)
+        self.e[HSTUN, b, i] = F(stats.stun)
+        self.kami[b, i] = stats.kamikaze
         self.tgt[b, i] = -1
         self.fly[b, i] = stats.flying
         self.tair[b, i] = stats.targets_air
@@ -196,6 +201,10 @@ class BatchEngine:
         dmg = np.full(MAX_E, F(card.dmg), dtype=F)
         dmg[:NT] = F(card.dmg) * F(card.crown_factor)
         self.e[HP, b] = np.where(hit, self.e[HP, b] - dmg, self.e[HP, b])
+        if card.stun > 0.0:  # B2: Zap stun (air included)
+            self.e[STUN, b] = np.where(
+                hit, np.maximum(self.e[STUN, b], F(card.stun)),
+                self.e[STUN, b])
 
     # --- tick -----------------------------------------------------------
 
@@ -225,6 +234,11 @@ class BatchEngine:
         self._end_check(act)
 
     def _timers(self, al):
+        stunned = al & (self.e[STUN] > 0.0)  # ticks even while deploying;
+        # clamped at 0 so the timer never rests at a negative epsilon
+        # (engine.py clamps identically — state must match bit-exactly)
+        self.e[STUN] = np.where(
+            stunned, np.maximum(self.e[STUN] - E.DT, F(0.0)), self.e[STUN])
         deploying = al & (self.e[DEP] > 0.0)
         self.e[DEP] = np.where(deploying, self.e[DEP] - E.DT, self.e[DEP])
         ticking = al & ~deploying
@@ -311,7 +325,8 @@ class BatchEngine:
     def _movement(self, active_e):
         x, y = self.e[X], self.e[Y]
         t_alive = self._gather_target(self.alive) & (self.tgt >= 0)
-        moving = active_e & (self.e[SPD] > 0.0) & t_alive
+        moving = (active_e & (self.e[SPD] > 0.0) & t_alive
+                  & (self.e[STUN] <= 0.0))
         if not moving.any():
             return
         tx = self._gather_target(x)
@@ -375,7 +390,8 @@ class BatchEngine:
 
     def _attacks(self, active_e):
         t_alive = self._gather_target(self.alive) & (self.tgt >= 0)
-        can = active_e & (self.e[CD] <= 0.0) & t_alive
+        can = (active_e & (self.e[CD] <= 0.0) & t_alive
+               & (self.e[STUN] <= 0.0))
         # inactive kings do not attack
         can[:, 0] &= self.king_active[0]
         can[:, 3] &= self.king_active[1]
@@ -411,9 +427,19 @@ class BatchEngine:
             V = np.where(splashers[:, :, None], in_r & legal, V)
         V &= hitw[:, :, None]
         b_idx, i_idx, k_idx = np.nonzero(V)
-        np.add.at(self.e[HP].reshape(-1), b_idx * MAX_E + k_idx,
+        flat = b_idx * MAX_E + k_idx
+        np.add.at(self.e[HP].reshape(-1), flat,
                   -self.e[DMG, b_idx, i_idx])
+        # B2: attackers with on-hit stun freeze their victims (max is
+        # order-independent, so no accumulation-order concern)
+        np.maximum.at(self.e[STUN].reshape(-1), flat,
+                      self.e[HSTUN, b_idx, i_idx])
         self.e[CD] = np.where(hit, self.e[HSPD], self.e[CD])
+        # B2: kamikaze deaths land AFTER all damage this tick (engine.py
+        # zeroes them after its attack loop for the same reason)
+        kami_hit = hit & self.kami
+        if kami_hit.any():
+            self.e[HP] = np.where(kami_hit, F(0.0), self.e[HP])
 
     def _deaths(self, act):
         dead = self.alive & act[:, None] & (self.e[HP] <= 0.0)

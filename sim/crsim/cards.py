@@ -47,8 +47,10 @@ class Card:
     sight: float = 5.5         # aggro radius, per-card from data
     mass: float = 1.0          # collision displacement shares, from data
     load_time: float = 0.0     # stored for B4 (first-attack delay); unused
-    splash: float = 0.0        # area damage radius; stored for B1; unused
+    splash: float = 0.0        # area damage radius (B1)
     crown_factor: float = 1.0  # spells: crown-tower damage multiplier
+    stun: float = 0.0          # seconds of stun/freeze applied to victims (B2)
+    kamikaze: bool = False     # dies on its own attack (Ice Spirit) (B2)
 
 
 _POOL = [
@@ -61,8 +63,11 @@ _POOL = [
          speed=2.0, count=4, body=0.35, sight=5.5, mass=2, load_time=0.7),
     Card(3, "Skeletons", 1, TROOP, hp=81, dmg=81, hitspeed=1.1, range=1.0,
          speed=1.5, count=3, body=0.3, sight=5.5, mass=1, load_time=0.5),
-    Card(4, "Ice Spirit", 1, TROOP, hp=215, dmg=110, hitspeed=2.5, range=1.0,
-         speed=2.0, body=0.3, sight=5.5, mass=1, load_time=0.1),
+    # B2: real kamikaze — jump-range proxy 2.5, hits air, 1.5 splash,
+    # freezes 1.1s, dies on attack (hitspeed is vestigial: it attacks once)
+    Card(4, "Ice Spirit", 1, TROOP, hp=215, dmg=110, hitspeed=2.5, range=2.5,
+         speed=2.0, targets_air=True, body=0.3, sight=5.5, mass=1,
+         load_time=0.1, splash=1.5, stun=1.1, kamikaze=True),
     Card(5, "Ice Golem", 2, TROOP, hp=1315, dmg=84, hitspeed=2.5, range=1.0,
          speed=0.75, building_only=True, body=0.5, sight=7.0, mass=6,
          load_time=1.5),
@@ -88,7 +93,8 @@ _POOL = [
     Card(13, "Cannon", 3, BUILDING, hp=824, dmg=201, hitspeed=1.0, range=5.5,
          lifetime=30.0, body=0.9, sight=5.5, mass=0),
     Card(14, "Fireball", 4, SPELL, dmg=688, radius=2.5, crown_factor=0.25),
-    Card(15, "Zap", 2, SPELL, dmg=192, radius=2.5, crown_factor=0.25),
+    Card(15, "Zap", 2, SPELL, dmg=192, radius=2.5, crown_factor=0.25,
+         stun=0.5),
     Card(16, "Mega Minion", 3, TROOP, hp=837, dmg=312, hitspeed=1.5,
          range=1.6, speed=1.0, flying=True, targets_air=True, body=0.6,
          sight=5.5, mass=6, load_time=1.1),

@@ -86,6 +86,9 @@ class Engine:
         self.sight = np.zeros(MAX_E, dtype=F)
         self.mass = np.zeros(MAX_E, dtype=F)
         self.splash = np.zeros(MAX_E, dtype=F)
+        self.stun_t = np.zeros(MAX_E, dtype=F)    # remaining stun/freeze
+        self.hitstun = np.zeros(MAX_E, dtype=F)   # stun this unit applies
+        self.kami = np.zeros(MAX_E, dtype=bool)
         self.tgt = np.full(MAX_E, -1, dtype=np.int32)
         self.fly = np.zeros(MAX_E, dtype=bool)
         self.tair = np.zeros(MAX_E, dtype=bool)
@@ -147,6 +150,9 @@ class Engine:
         self.sight[i] = F(stats.sight)
         self.mass[i] = F(stats.mass)
         self.splash[i] = F(stats.splash)
+        self.stun_t[i] = F(0.0)
+        self.hitstun[i] = F(stats.stun)
+        self.kami[i] = stats.kamikaze
         self.tgt[i] = -1
         self.fly[i] = stats.flying
         self.tair[i] = stats.targets_air
@@ -217,6 +223,8 @@ class Engine:
                 if i < N_TOWERS:
                     dmg = dmg * F(card.crown_factor)
                 self.hp[i] = self.hp[i] - dmg
+                if card.stun > 0.0:  # B2: Zap stun (air included)
+                    self.stun_t[i] = max(self.stun_t[i], F(card.stun))
 
     # --- tick ---------------------------------------------------------------
 
@@ -242,6 +250,10 @@ class Engine:
         for i in range(MAX_E):
             if not self.alive[i]:
                 continue
+            if self.stun_t[i] > 0.0:  # stun ticks even while deploying;
+                # clamp at 0: a negative epsilon here would diverge from
+                # batch.py, whose maximum.at clamps dormant timers to 0
+                self.stun_t[i] = max(self.stun_t[i] - DT, F(0.0))
             if self.dep[i] > 0.0:
                 self.dep[i] = self.dep[i] - DT
                 continue
@@ -336,6 +348,8 @@ class Engine:
         for i in range(MAX_E):
             if not self.alive[i] or self.dep[i] > 0.0 or self.spd[i] == 0.0:
                 continue
+            if self.stun_t[i] > 0.0:  # B2: stunned units hold still
+                continue
             j = self.tgt[i]
             if j < 0 or not self.alive[j]:
                 continue  # hold position until the next retarget (README §5)
@@ -405,8 +419,17 @@ class Engine:
         self.y = np.where(moved, ny, y)
 
     def _attacks(self):
+        kami_hit = []
+        # Jacobi: gate on the PASS-START stun state. A stun applied by an
+        # earlier attacker this pass must not block a later attacker in the
+        # same tick — batch.py computes its can-mask from this snapshot,
+        # and sequential visibility here would diverge (same convention as
+        # movement; found the hard way by the batch_env oracle test).
+        stun0 = self.stun_t.copy()
         for i in range(MAX_E):
             if not self.alive[i] or self.dep[i] > 0.0 or self.cd[i] > 0.0:
+                continue
+            if stun0[i] > 0.0:  # B2: stunned units cannot swing
                 continue
             if i in (0, 3) and not self.king_active[self.side[i]]:
                 continue
@@ -434,9 +457,20 @@ class Engine:
                         ddy = self.y[k] - sy
                         if ddx * ddx + ddy * ddy <= r2:
                             self.hp[k] = self.hp[k] - self.dmg[i]
+                            if self.hitstun[i] > 0.0:
+                                self.stun_t[k] = max(self.stun_t[k],
+                                                     self.hitstun[i])
                 else:
                     self.hp[j] = self.hp[j] - self.dmg[i]
+                    if self.hitstun[i] > 0.0:
+                        self.stun_t[j] = max(self.stun_t[j], self.hitstun[i])
                 self.cd[i] = self.hspd[i]
+                if self.kami[i]:
+                    kami_hit.append(i)
+        # kamikaze deaths land AFTER the full attack pass, so same-tick
+        # damage TO the spirit still subtracts first (batch.py order)
+        for i in kami_hit:
+            self.hp[i] = F(0.0)
 
     # --- bookkeeping --------------------------------------------------------
 

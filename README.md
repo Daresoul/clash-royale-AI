@@ -625,9 +625,13 @@ order of concern:
 2. **Waypoint pathing, not grid pathing.** Ground units route to the nearest
    bridge if they need to cross, then go straight to target. They will not path
    around buildings. (~a week to fix properly; the most annoying remaining item.)
-3. **No stun / slow / knockback.** Zap is pure damage here. A missing-skill gap
-   (§6.2): the policy never learns Zap-timing defense, a real skill it needs on
-   the live client. Per-entity status timers; a day or two to add.
+3. ~~No stun/slow/knockback.~~ **Stun/freeze SHIPPED 2026-08-15 (B2)**:
+   per-entity stun timers; Zap stuns 0.5s, Ice Spirit is a real kamikaze
+   (jump-range 2.5, hits air, 1.5 splash, 1.1s freeze, dies on attack).
+   Conventions: stun = full stop, cooldowns keep ticking, locks persist,
+   timers clamp at 0, attack gates read the pass-start stun snapshot
+   (Jacobi, like movement). Still missing: slow effects (with B5) and
+   knockback (B3).
 4. **No spawner or charge mechanics.** A couple of days.
 5. ~~Card stats are approximate level-11 values.~~ **VERIFIED 2026-08-15
    (A2+A4)**: cards.py regenerated from the game-data dumps and spot-checked
