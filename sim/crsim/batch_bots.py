@@ -47,7 +47,11 @@ class BatchScriptedBot:
         self.rng = np.random.default_rng(seed)
         self._last_bx = None  # (B,) lazily sized on first call
 
-    def maybe_play(self, benv):
+    def maybe_play(self, benv, only=None):
+        """only: optional index array of matches this bot is responsible for.
+        Default None = every match, which is the original behaviour and what
+        the agreement tests exercise. The league trainer uses it to give each
+        match its OWN opponent for the whole episode."""
         if benv.tick_count % ACTION_EVERY_TICKS:
             return
         if self._last_bx is None:
@@ -61,7 +65,12 @@ class BatchScriptedBot:
                          -np.inf)
         threat = np.where(depth.max(axis=1) > -np.inf,
                           depth.argmax(axis=1), -1)
-        for b in np.nonzero(~benv.done)[0]:
+        act = ~benv.done
+        if only is not None:
+            sel = np.zeros(benv.B, dtype=bool)
+            sel[only] = True
+            act = act & sel
+        for b in np.nonzero(act)[0]:
             self._decide(benv, b, int(threat[b]))
 
     def _decide(self, benv, b, threat):

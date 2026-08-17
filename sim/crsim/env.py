@@ -2,10 +2,16 @@
 reward shaping. Perspective-flips the board for side 1 so both players always
 see themselves at the bottom (without this, self-play learns the game twice).
 
-Reward is potential-based (crown differential W_CROWN plus tower-HP
-differential W_TOWER) so shaping does not change the optimal policy, plus a
-small elixir-leak penalty and a +-3 terminal. Note the leak penalty is
-deliberately NOT zero-sum; the shaped potential part is.
+Reward is potential-based (crown differential W_CROWN, tower-HP differential
+W_TOWER, and elixir-economy differential W_ECON) so shaping does not change
+the optimal policy, plus a small elixir-leak penalty and a +-3 terminal. Note
+the leak penalty is deliberately NOT zero-sum; the shaped potential part is.
+
+The W_ECON term counts elixir in hand PLUS elixir still standing on the board
+(each living unit valued at its card's cost, scaled by remaining HP). A deploy
+is therefore potential-neutral by construction (elixir -c, board +c), while a
+unit dying costs its full cost — which is what prices losing units one at a
+time and rewards trades that come out ahead.
 """
 
 import numpy as np
@@ -24,7 +30,12 @@ ACTION_EVERY_TICKS = 2  # 0.2 s -> 5 Hz decisions
 W_CROWN = 1.0
 W_TOWER = 0.5
 W_LEAK = 0.002
+W_ECON = 0.05   # per point of elixir advantage (hand + board), see docstring
 TERMINAL = 3.0
+
+# card cost per card id, for valuing units on the board in elixir terms
+_CARD_COST = np.array([cards.CARDS[c].cost for c in range(cards.N_CARDS)],
+                      dtype=F)
 
 # spatial channels
 CH_ALLY_GROUND, CH_ALLY_AIR, CH_ALLY_BLDG = 0, 1, 2
@@ -160,7 +171,30 @@ class CREnv:
         eng = self.eng
         frac = np.where(eng.alive[:6], eng.hp[:6] / eng.max_hp[:6], 0.0)
         towers = frac[:3].sum() - frac[3:].sum()
-        return W_CROWN * (eng.crowns[0] - eng.crowns[1]) + W_TOWER * towers
+        # float64 explicitly: eng.crowns is a python list here but an ndarray
+        # in batch_env, and python scalars are weakly typed under NEP 50 — so
+        # without the cast this side computes in float32 and the two drift by
+        # ~1 float32 ulp (test_batch_env pins them to 1e-9).
+        return (W_CROWN * np.float64(eng.crowns[0] - eng.crowns[1])
+                + W_TOWER * np.float64(towers)
+                + W_ECON * np.float64(self._econ()))
+
+    def _econ(self):
+        """Elixir advantage: in hand plus still standing. Towers are excluded
+        (they are not bought), and dead slots contribute 0 because `alive`
+        gates them — card id is -1/-2 for towers, hence the clamp."""
+        eng = self.eng
+        units = eng.alive.copy()
+        units[:E.N_TOWERS] = False
+        # float32 throughout, and both sides summed over the FULL entity axis
+        # (zeros included) so numpy's pairwise summation groups identically to
+        # batch_env's per-row sum — otherwise the two drift by ~1e-9.
+        val = np.where(units,
+                       _CARD_COST[np.maximum(eng.card, 0)]
+                       * eng.hp / np.maximum(eng.max_hp, F(1e-6)), F(0.0))
+        board0 = np.where(eng.side == 0, val, F(0.0)).sum()
+        board1 = np.where(eng.side == 1, val, F(0.0)).sum()
+        return (eng.elixir[0] + board0) - (eng.elixir[1] + board1)
 
     def step(self, a0, a1):
         eng = self.eng

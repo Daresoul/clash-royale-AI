@@ -19,7 +19,7 @@ from . import batch, cards, engine as E
 from .batch import BatchEngine
 from .cards import SPELL
 from .env import (ACTION_EVERY_TICKS, CELLS, N_SCALAR, N_SPATIAL, TERMINAL,
-                  W_CROWN, W_LEAK, W_TOWER, decode)
+                  W_CROWN, W_ECON, W_LEAK, W_TOWER, decode)
 from .engine import GRID_H, GRID_W
 
 F = np.float32
@@ -154,7 +154,24 @@ class BatchCREnv:
         max6 = eng.e[batch.MAXHP, :, :6]
         frac = np.where(eng.alive[:, :6], hp6 / max6, 0.0)
         towers = frac[:, :3].sum(axis=1) - frac[:, 3:].sum(axis=1)
-        return W_CROWN * (eng.crowns[0] - eng.crowns[1]) + W_TOWER * towers
+        # float64 to match env.CREnv._potential exactly — see the note there
+        return (W_CROWN * (eng.crowns[0] - eng.crowns[1]).astype(np.float64)
+                + W_TOWER * towers.astype(np.float64)
+                + W_ECON * self._econ().astype(np.float64))
+
+    def _econ(self):
+        """Elixir advantage per match: in hand plus still standing. Mirrors
+        env.CREnv._econ exactly — change the two together (test_agreement)."""
+        eng = self.eng
+        units = eng.alive.copy()
+        units[:, :E.N_TOWERS] = False
+        val = np.where(units,
+                       _COST[np.maximum(eng.card, 0)]
+                       * eng.e[batch.HP] / np.maximum(eng.e[batch.MAXHP],
+                                                      F(1e-6)), F(0.0))
+        board0 = np.where(eng.side == 0, val, F(0.0)).sum(axis=1)
+        board1 = np.where(eng.side == 1, val, F(0.0)).sum(axis=1)
+        return (eng.elixir[0] + board0) - (eng.elixir[1] + board1)
 
     def step(self, a0, a1):
         eng = self.eng

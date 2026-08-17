@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.ipynb_checkpoints/
+.idea/
+
+# Training artefacts ARE tracked: checkpoints (~520KB each) and the metric
+# CSVs are the record of what every experiment actually produced, and several
+# results this project depends on are only reproducible from them.
+# Raw stdout captures are NOT tracked — they are tqdm progress spam.
+training/runs/*.log
+training/runs/**/*.log
